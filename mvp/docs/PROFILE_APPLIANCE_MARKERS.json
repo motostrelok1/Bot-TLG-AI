@@ -604,6 +604,9 @@
     "synthetic_posts_only": true,
     "network_test_requires_access_and_permission_check": true
   },
-  "ai_provider_pending": "jev (название требует уточнения)",
-  "planned_monthly_budget_rub": null
+  "planned_monthly_budget_rub": null,
+  "ai_provider": "openrouter",
+  "ai_model_family": "typesafe/jev",
+  "ai_model_proposal": "typesafe/jev-1.16",
+  "ai_api_proposal": "decisions"
 }
