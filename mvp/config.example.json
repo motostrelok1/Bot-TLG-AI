@@ -1,0 +1,45 @@
+{
+  "mode": "fixture",
+  "profile": {
+    "name": "Пример: ремонт квартир",
+    "region": "Москва",
+    "target_client": "Ищет исполнителя для ремонта",
+    "markers": [
+      "ищу мастера",
+      "нужен ремонт",
+      "посоветуйте мастера",
+      "нужен электрик",
+      "ищу сантехника"
+    ],
+    "stop_words": [
+      "предлагаю услуги",
+      "наша бригада"
+    ],
+    "version": "example-1"
+  },
+  "sources": [
+    {
+      "id": "fixture-1",
+      "kind": "fixture",
+      "enabled": true
+    }
+  ],
+  "ai": {
+    "mode": "mock",
+    "provider": null,
+    "model": null,
+    "monthly_limit_rub": 500,
+    "pricing": null
+  },
+  "telegram": {
+    "mode": "mock",
+    "owner_id_env": "OWNER_TELEGRAM_ID",
+    "bot_token_env": "TELEGRAM_BOT_TOKEN"
+  },
+  "settings": {
+    "timezone": "Europe/Moscow",
+    "daily_report_time": "21:00",
+    "paused": false,
+    "retention_days": null
+  }
+}
