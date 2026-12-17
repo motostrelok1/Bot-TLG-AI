@@ -596,5 +596,14 @@
   "source_mode": "fixture",
   "ai_mode": "mock",
   "monthly_limit_rub_proposal": 0,
-  "pilot_days": 3
+  "pilot_days": 3,
+  "test_channel_plan": {
+    "kind": "own_telegram_channel",
+    "source_count_min": 1,
+    "source_count_max": 3,
+    "synthetic_posts_only": true,
+    "network_test_requires_access_and_permission_check": true
+  },
+  "ai_provider_pending": "jev (название требует уточнения)",
+  "planned_monthly_budget_rub": null
 }
