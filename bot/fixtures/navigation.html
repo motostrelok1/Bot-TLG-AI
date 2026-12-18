@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Стенд переключения каналов — Bot-TLG-AI</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#f4f6fa;color:#172333;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:32px 24px} h1{margin:0 0 5px;font-size:28px;line-height:1.2}
+h2{font-size:17px;margin:0 0 14px} p{margin:0 0 12px}.muted{color:#526275;font-size:14px}
+.status{display:inline-block;background:#e3ebfa;color:#214e8e;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:700}
+.layout{display:grid;grid-template-columns:minmax(260px,1fr) minmax(360px,1.5fr);gap:18px;margin:22px 0}
+.card{background:#fff;border:1px solid #dbe3ed;border-radius:12px;padding:18px;min-width:0}
+fieldset{border:0;padding:0;margin:0 0 14px;display:grid;gap:8px} legend{font-weight:600;margin-bottom:6px}
+label{display:block;font-weight:500} .check{display:flex;gap:9px;align-items:center;font-weight:400}
+select,button{font:inherit} select{padding:8px 10px;border:1px solid #b7c5d6;border-radius:7px;max-width:100%;width:100%;background:#fff;color:#172333}
+label select{margin-top:5px}.actions{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+.btn{padding:10px 14px;border:1px solid #214e8e;border-radius:7px;background:#214e8e;color:#fff;font-weight:600;cursor:pointer}
+.btn.secondary{background:white;color:#214e8e} button:disabled{opacity:.45;cursor:not-allowed}
+.fixture{display:grid;grid-template-columns:minmax(155px,1fr) minmax(165px,1.25fr);gap:14px}
+.row{display:block;text-align:left;width:100%;padding:10px;border:1px solid #dae2ec;background:#fff;border-radius:7px;margin:0 0 7px;color:#172333}
+.row.active{box-shadow:inset 3px 0 #214e8e;background:#eaf1ff;border-color:#a9c1ed}
+.view{border-left:1px solid #dbe3ed;padding-left:14px;min-width:0}
+#fixture-header{font-weight:700;overflow-wrap:anywhere} #fixture-panel{margin-top:12px;padding:14px;background:#f5f7fa;border-radius:7px;overflow-wrap:anywhere}
+#result{padding:12px;border-radius:7px;background:#eff3f8;margin:14px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#result[data-tone="ok"]{background:#e5f5ec;color:#125b36} #result[data-tone="error"]{background:#fce9e8;color:#9b2721}
+#log{font:13px/1.6 ui-monospace,monospace;background:#f5f7fa;padding:12px;max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:7px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #86b2f1;outline-offset:2px}
+[hidden]{display:none!important}
+@media(max-width:760px){main{padding:18px 12px}.layout{grid-template-columns:1fr}.fixture{grid-template-columns:1fr}.view{border-left:0;border-top:1px solid #dbe3ed;padding:10px 0 0}}
+</style>
+</head>
+<body>
+<main>
+<span class="status">Этап 2 · локальный стенд</span>
+<h1>Проверка переключения каналов</h1>
+<p class="muted">Только вымышленные источники. Один шаг по кнопке; без Telegram и сетевых запросов.</p>
+<div class="layout">
+<section class="card">
+<h2>Настройка проверки</h2>
+<label>Сценарий
+<select id="scenario">
+<option value="normal">Обычное переключение</option>
+<option value="duplicate">Две видимые строки одного канала</option>
+<option value="hidden-duplicate">Скрытая копия строки</option>
+<option value="hidden-target">Целевой канал скрыт</option>
+<option value="missing-id">Нет ID у целевой строки</option>
+<option value="not-channel">Целевая строка — не канал</option>
+<option value="disabled">Целевая строка недоступна</option>
+<option value="no-active">Нет активной строки</option>
+<option value="ambiguous-active">Две активные строки</option>
+<option value="wrong-header">Заголовок не совпадает до перехода</option>
+<option value="wrong-destination">После клика открыт другой канал</option>
+<option value="post-mismatch">После клика заголовок не совпадает</option>
+<option value="not-ready">После клика область не готова</option>
+</select>
+</label>
+<fieldset style="margin-top:15px"><legend>Разрешённые каналы</legend>
+<label class="check"><input name="allowed" type="checkbox" value="fixture-1"> Канал А</label>
+<label class="check"><input name="allowed" type="checkbox" value="fixture-2"> Канал Б</label>
+<label class="check"><input name="allowed" type="checkbox" value="fixture-3"> Канал В</label>
+</fieldset>
+<label>Целевой канал
+<select id="target"><option value="fixture-1">Канал А</option><option value="fixture-2" selected>Канал Б</option><option value="fixture-3">Канал В</option></select>
+</label>
+<div class="actions"><button class="btn" id="step" type="button">Переключить</button><button class="btn secondary" id="reset" type="button">Сбросить</button></div>
+<p id="result" role="status" aria-live="polite">Ожидание действия</p>
+</section>
+<section class="card">
+<h2>Синтетический интерфейс</h2>
+<div class="fixture" id="fixture" data-fixture-root="bot-navigation-v1">
+<div id="rows" aria-label="Тестовый список каналов"></div>
+<div class="view">
+<div id="fixture-header" data-fixture-header></div>
+<div id="fixture-panel" data-fixture-panel></div>
+</div>
+</div>
+<p class="muted" id="clicks" style="margin-top:14px">Кликов: 0</p>
+<h2>Журнал проверки</h2>
+<pre id="log" aria-live="polite">—</pre>
+</section>
+</div>
+</main>
+<script src="../src/fixture-navigation.js"></script>
+<script>
+(function () {
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const fixture = byId('fixture'), rows = byId('rows');
+  const header = byId('fixture-header'), panel = byId('fixture-panel');
+  const scenario = byId('scenario'), step = byId('step'), output = byId('result'), log = byId('log');
+  const names = {'fixture-1':'Канал А', 'fixture-2':'Канал Б', 'fixture-3':'Канал В'};
+  const labels = {
+    verified:'Текущий канал проверен', allowed_updated:'Список сохранён в памяти',
+    switched:'Переход подтверждён', already_active:'Канал уже открыт, клика не было',
+    not_allowed:'Канал отсутствует в разрешённом списке',
+    target_missing:'Целевая строка отсутствует или скрыта', target_ambiguous:'Найдены две видимые строки с одинаковым ID',
+    target_not_channel:'Целевая строка не является каналом', target_not_clickable:'Строка недоступна для клика',
+    precheck_failed:'Исходное состояние не подтверждено', postcheck_failed:'Состояние после клика не подтверждено',
+    wrong_destination:'Открылся не тот канал', stopped:'Остановлено до сброса', fixture_only:'Требуется локальный стенд',
+    active_ambiguous:'Нет ровно одной активной строки', active_invalid:'Неверная активная строка',
+    active_duplicate:'Дубликат активного ID', view_ambiguous:'Неоднозначный заголовок или область',
+    identity_mismatch:'ID строки, заголовка и области не совпадают', view_not_ready:'Область не готова',
+    invalid_allowlist:'Некорректный список', dom_error:'Ошибка DOM', busy:'Текущий шаг ещё не завершён'
+  };
+  let nav, count = 0;
+  const allChecks = () => Array.from(document.querySelectorAll('input[name="allowed"]'));
+
+  function showView(id, {headerId = id, ready = true} = {}) {
+    for (const row of rows.querySelectorAll('[data-fixture-row]')) {
+      row.classList.toggle('active', row.getAttribute('data-fixture-peer-id') === id && !row.hidden);
+    }
+    header.setAttribute('data-fixture-peer-id', headerId);
+    header.textContent = names[headerId] || 'Нет канала';
+    panel.setAttribute('data-fixture-peer-id', id);
+    panel.setAttribute('data-fixture-ready', String(ready));
+    panel.textContent = ready ? 'Синтетическая область: ' + (names[id] || 'нет канала') : 'Область не готова';
+  }
+
+  function makeRow(id, {hidden = false, missing = false, kind = 'channel', disabled = false} = {}) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'row';
+    row.setAttribute('data-fixture-row', '');
+    if (!missing) row.setAttribute('data-fixture-peer-id', id);
+    row.setAttribute('data-fixture-kind', kind);
+    row.hidden = hidden;
+    row.disabled = disabled;
+    row.textContent = names[id] + (missing ? ' · без ID' : kind !== 'channel' ? ' · чат' : disabled ? ' · недоступен' : '');
+    row.addEventListener('click', () => {
+      count++;
+      byId('clicks').textContent = 'Кликов: ' + count;
+      if (id === 'fixture-2' && scenario.value === 'wrong-destination') showView('fixture-3');
+      else if (id === 'fixture-2' && scenario.value === 'post-mismatch') showView(id, {headerId:'fixture-3'});
+      else if (id === 'fixture-2' && scenario.value === 'not-ready') showView(id, {ready:false});
+      else showView(id);
+    });
+    rows.appendChild(row);
+    return row;
+  }
+
+  function reset() {
+    rows.replaceChildren();
+    count = 0;
+    byId('clicks').textContent = 'Кликов: 0';
+    allChecks().forEach(c => c.checked = false);
+    const a = makeRow('fixture-1');
+    const mode = scenario.value;
+    makeRow('fixture-2', {hidden: mode === 'hidden-target', missing: mode === 'missing-id', kind: mode === 'not-channel' ? 'chat' : 'channel', disabled: mode === 'disabled'});
+    const c = makeRow('fixture-3');
+    if (mode === 'duplicate' || mode === 'hidden-duplicate') makeRow('fixture-2', {hidden:mode === 'hidden-duplicate'});
+    showView('fixture-1');
+    if (mode === 'no-active') a.classList.remove('active');
+    if (mode === 'ambiguous-active') c.classList.add('active');
+    if (mode === 'wrong-header') {header.setAttribute('data-fixture-peer-id','fixture-3');header.textContent=names['fixture-3'];}
+    step.disabled = false;
+    log.textContent = '—';
+    output.dataset.tone = '';
+    output.textContent = 'Ожидание действия';
+    try {nav = window.FixtureNavigation.create(fixture);}
+    catch {step.disabled = true;output.dataset.tone='error';output.textContent='Откройте локальный файл fixtures/navigation.html вместе с src/fixture-navigation.js.';}
+  }
+
+  function record(r) {
+    const explanation = (labels[r.code] || r.code) + (r.reason ? ': ' + (labels[r.reason] || r.reason) : '') +
+      (r.activeId ? ' — ' + names[r.activeId] : '') + (r.halted ? '. Остановлено до сброса.' : '');
+    output.textContent = explanation;
+    output.dataset.tone = r.ok ? 'ok' : 'error';
+    log.textContent = (log.textContent === '—' ? '' : log.textContent + '\n') + JSON.stringify(r);
+    if (r.halted) step.disabled = true;
+  }
+
+  scenario.addEventListener('change', reset);
+  byId('reset').addEventListener('click', reset);
+  step.addEventListener('click', () => {
+    const allowed = allChecks().filter(c => c.checked).map(c => c.value);
+    const result = nav.setAllowed(allowed);
+    if (!result.ok) {record(result);return;}
+    record(nav.move(byId('target').value));
+  });
+  reset();
+})();
+</script>
+</body>
+</html>
