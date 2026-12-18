@@ -1,9 +1,9 @@
 {
-  "status": "draft_for_approval",
+  "status": "approved_for_synthetic_mvp",
   "profile": {
     "name": "Ремонт стиральных машин и холодильников",
     "region": "Москва и Московская область",
-    "version": "appliance-draft-1",
+    "version": "appliance-1",
     "target_client": "Владелец бытовой стиральной машины или холодильника с актуальной неисправностью, запросом мастера либо ремонта"
   },
   "matching": {
@@ -595,7 +595,6 @@
   },
   "source_mode": "fixture",
   "ai_mode": "mock",
-  "monthly_limit_rub_proposal": 0,
   "pilot_days": 3,
   "test_channel_plan": {
     "kind": "own_telegram_channel",
@@ -607,6 +606,7 @@
   "planned_monthly_budget_rub": null,
   "ai_provider": "openrouter",
   "ai_model_family": "typesafe/jev",
-  "ai_model_proposal": "typesafe/jev-1.16",
-  "ai_api_proposal": "decisions"
+  "monthly_limit_rub": 0,
+  "ai_model": "typesafe/jev-1.16",
+  "ai_api": "decisions"
 }
