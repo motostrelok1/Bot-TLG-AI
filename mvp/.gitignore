@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+config.local.json
+var/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.session
+*.log
