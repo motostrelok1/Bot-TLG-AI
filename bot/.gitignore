@@ -1,0 +1,8 @@
+# Local reports, configuration and secrets must not enter Git.
+*.local.json
+*.report.json
+reports/
+var/
+.env
+.env.*
+node_modules/
