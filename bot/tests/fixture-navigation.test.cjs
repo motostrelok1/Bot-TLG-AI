@@ -193,3 +193,110 @@ test('fixture references local adapter and inline JS parses', () => {
   assert.equal(inline.length,1);
   assert.doesNotThrow(()=>new vm.Script(inline[0][1]));
 });
+
+function asyncFixture({readyAfter=150, timeout=300, mode='ready', approved=[IDS[1]]}={}) {
+  const f=setup({pathname:'/repo/bot/fixtures/cycle.html'});let time=0;
+  f.rows[1].onClick=()=>f.open(mode==='wrong'?IDS[2]:IDS[1],{ready:false,headerId:mode==='mismatch'?IDS[2]:mode==='wrong'?IDS[2]:IDS[1]});
+  const n=create(f.root,{
+    now:()=>time,
+    sleep:async ms=>{
+      time+=ms;
+      if(mode==='ready'&&time>=readyAfter)f.panel.attrs.set('data-fixture-ready','true');
+    }
+  });
+  assert.equal(n.setAllowed(approved).ok,true);
+  return {f,n,time:()=>time,timeout};
+}
+test('async navigation is refused by stage 2 page and real host',async()=>{
+  const f=setup(),n=ready(f);
+  assert.equal((await n.moveAsync(IDS[1])).code,'fixture_only');assert.equal(f.clicks(),0);
+  assert.throws(()=>create(setup({protocol:'https:',pathname:'/fixtures/cycle.html'}).root),/fixture_only/);
+});
+test('delayed readiness is awaited and exactly one click occurs',async()=>{
+  const {f,n,time}=asyncFixture({readyAfter:125});
+  const r=await n.moveAsync(IDS[1],{timeoutMs:300,pollMs:50});
+  assert.deepEqual(r,{ok:true,code:'switched',activeId:IDS[1],clicked:true});
+  assert.equal(time(),150);assert.equal(f.clicks(),1);
+});
+test('readiness timeout stops after one click without retry',async()=>{
+  const {f,n,time}=asyncFixture({mode:'never'});
+  assert.deepEqual(await n.moveAsync(IDS[1],{timeoutMs:200,pollMs:50}),{ok:false,code:'load_timeout',clicked:true,halted:true});
+  assert.equal(time(),200);assert.equal(f.clicks(),1);
+  assert.equal((await n.moveAsync(IDS[1])).code,'stopped');
+});
+test('wrong destination while not ready is not treated as pending',async()=>{
+  const {f,n,time}=asyncFixture({mode:'wrong'});
+  assert.equal((await n.moveAsync(IDS[1],{timeoutMs:300,pollMs:50})).code,'wrong_destination');
+  assert.equal(time(),0);assert.equal(f.clicks(),1);
+});
+test('identity mismatch after clicking is not polled or retried',async()=>{
+  const {f,n,time}=asyncFixture({mode:'mismatch'});
+  assert.deepEqual(await n.moveAsync(IDS[1],{timeoutMs:300,pollMs:50}),{ok:false,code:'postcheck_failed',reason:'identity_mismatch',clicked:true,halted:true});
+  assert.equal(time(),0);assert.equal(f.clicks(),1);
+});
+test('async move rejects visible duplicate before click',async()=>{
+  const {f,n}=asyncFixture();f.extraRow({id:IDS[1]});
+  assert.equal((await n.moveAsync(IDS[1])).code,'target_ambiguous');assert.equal(f.clicks(),0);
+});
+test('async move rejects unapproved ID and invalid timing',async()=>{
+  const a=asyncFixture();assert.equal((await a.n.moveAsync(IDS[2])).code,'not_allowed');assert.equal(a.f.clicks(),0);
+  const b=asyncFixture();assert.equal((await b.n.moveAsync(IDS[1],{timeoutMs:0})).code,'invalid_timing');assert.equal(b.f.clicks(),0);
+});
+test('async move of already active target avoids click and sleep',async()=>{
+  const {f,n,time}=asyncFixture({approved:[IDS[0]]});
+  assert.equal((await n.moveAsync(IDS[0])).code,'already_active');assert.equal(time(),0);assert.equal(f.clicks(),0);
+});
+test('abort before async move does not click',async()=>{
+  const {f,n}=asyncFixture(),c=new AbortController();c.abort();
+  assert.deepEqual(await n.moveAsync(IDS[1],{signal:c.signal}),{ok:false,code:'aborted',clicked:false,halted:true});assert.equal(f.clicks(),0);
+});
+test('abort while waiting after click cancels and prevents any second click',async()=>{
+  const f=setup({pathname:'/repo/bot/fixtures/cycle.html'});
+  f.rows[1].onClick=()=>f.open(IDS[1],{ready:false});
+  const c=new AbortController(),n=create(f.root,{now:()=>0,sleep:async()=>{c.abort();throw Error('aborted');}});
+  n.setAllowed([IDS[1],IDS[2]]);
+  assert.deepEqual(await n.moveAsync(IDS[1],{signal:c.signal}),{ok:false,code:'aborted',clicked:true,halted:true});
+  assert.equal(f.clicks(),1);assert.equal((await n.moveAsync(IDS[2])).code,'stopped');
+});
+test('while async move pending concurrent moves and allowlist changes are rejected',async()=>{
+  const f=setup({pathname:'/repo/bot/fixtures/cycle.html'});let release,time=0;
+  f.rows[1].onClick=()=>f.open(IDS[1],{ready:false});
+  const n=create(f.root,{now:()=>time,sleep:ms=>new Promise(resolve=>{release=()=>{time+=ms;f.panel.attrs.set('data-fixture-ready','true');resolve();};})});
+  n.setAllowed([IDS[1],IDS[2]]);
+  const first=n.moveAsync(IDS[1]);
+  assert.equal((await n.moveAsync(IDS[2])).code,'busy');assert.equal(n.move(IDS[2]).code,'busy');assert.equal(n.setAllowed([IDS[2]]).code,'busy');
+  release();assert.equal((await first).code,'switched');assert.equal(f.clicks(),1);
+});
+test('fixture loss while async poll prevents further clicks',async()=>{
+  const f=setup({pathname:'/repo/bot/fixtures/cycle.html'});let time=0;
+  f.rows[1].onClick=()=>f.open(IDS[1],{ready:false});
+  const n=create(f.root,{now:()=>time,sleep:async ms=>{time+=ms;f.root.isConnected=false;}});
+  n.setAllowed([IDS[1]]);
+  assert.equal((await n.moveAsync(IDS[1])).code,'fixture_only');assert.equal(f.clicks(),1);
+});
+
+test('integrated scheduler and DOM adapter run two cycles with delayed view readiness',async()=>{
+  const f=setup({pathname:'/repo/bot/fixtures/cycle.html'});
+  const {create:createCycle}=require('../src/fixture-cycle.js');
+  let time=0,pending=null,visited=[];
+  f.rows.forEach((row,i)=>{row.onClick=()=>{f.open(IDS[i],{ready:false});pending=time+120;};});
+  const advance=async ms=>{time+=ms;if(pending!==null&&time>=pending){f.panel.attrs.set('data-fixture-ready','true');pending=null;}};
+  const nav=create(f.root,{now:()=>time,sleep:advance});
+  const runner=createCycle(nav,{sleep:advance,onEvent:e=>{if(e.code==='step_verified')visited.push(e.targetId);}});
+  assert.equal(runner.start({ids:[...IDS],maxCycles:2,intervalMs:100,cycleDelayMs:200,timeoutMs:300}).ok,true);
+  await runner.done();
+  assert.deepEqual(visited,[...IDS,...IDS]);assert.equal(runner.snapshot().cycles,2);assert.equal(f.clicks(),5);assert.equal(nav.inspect().activeId,IDS[2]);
+});
+test('integrated scheduler stops on actual adapter timeout before next synthetic ID',async()=>{
+  const f=setup({pathname:'/repo/bot/fixtures/cycle.html'});
+  const {create:createCycle}=require('../src/fixture-cycle.js');
+  let time=0,failed;
+  f.rows[1].onClick=()=>f.open(IDS[1],{ready:false});
+  const advance=async ms=>{time+=ms;};
+  const nav=create(f.root,{now:()=>time,sleep:advance});
+  const runner=createCycle(nav,{sleep:advance,onEvent:e=>{if(e.code==='step_failed')failed=e;}});
+  runner.start({ids:[...IDS],maxCycles:2,intervalMs:100,cycleDelayMs:200,timeoutMs:200});
+  await runner.done();
+  assert.equal(failed.navigationCode,'load_timeout');assert.equal(runner.snapshot().steps,1);assert.equal(runner.snapshot().cycles,0);
+  assert.equal(runner.snapshot().state,'error');assert.equal(f.clicks(),1);assert.equal(f.rows[2].clicks,0);
+});
