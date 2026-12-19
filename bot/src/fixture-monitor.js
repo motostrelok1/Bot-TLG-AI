@@ -1,4 +1,4 @@
-/* Stage 5: compose the local synthetic adapters; durable acknowledgement is a local test only. */
+/* Stages 5–6: compose the local synthetic adapters; durable acknowledgement is a local test only. */
 (function(factory){
   'use strict';
   if(typeof module==='object'&&module.exports) module.exports=factory(require('./fixture-navigation.js'),require('./fixture-cycle.js'),require('./fixture-events.js'));
@@ -50,18 +50,29 @@
     storage.removeItem(KEY);
     if(storage.getItem(KEY)!==null)throw new Error('storage_unconfirmed');
   }
-  function createRun(root,store,options,{onEvent=()=>{},navigationOptions={},cycleOptions={},clock}={}){
+  // Deterministic synthetic stream: each cycle exposes one additional message.
+  function streamRows(round) {
+    if(!bounded(round,0,19))throw new Error('invalid_round');
+    return Array.from({length:2+round},(_,i)=>({kind:'text',message_id:String(101+i),
+      published_at:new Date(Date.UTC(2026,11,18,12,i)).toISOString(),text:'Тестовая публикация № '+(i+1)}));
+  }
+  function createRun(root,store,options,{onEvent=()=>{},navigationOptions={},cycleOptions={},clock,monotonic=()=>performance.now()}={}){
     const settings=validateSettings(options);
     const initial=store.snapshot();
     const base=Navigation.create(root,navigationOptions);
     const counts={new_count:0,already_saved:0,edited_count:0,missing_count:0,duplicate_rows:0,skipped_service:0,skipped_media:0};
-    let lastCode=null, lastBatch=null, started=false;
+    let lastCode=null, lastBatch=null, started=false, startAt=null, endAt=null;
+    let measuredSteps=0,totalStepMs=0,maxStepMs=0;
+    const elapsed=(from,to)=>Math.max(0,to-from);
+    const metrics=()=>({elapsed_ms:startAt===null?0:Math.round(elapsed(startAt,endAt??monotonic())),
+      measured_steps:measuredSteps,step_avg_ms:measuredSteps?Math.round(totalStepMs/measuredSteps):0,step_max_ms:Math.round(maxStepMs)});
     const emit=e=>{try{onEvent(e);}catch{/* observer does not control processing */}};
     const engine=Events.create(settings.ids.map(id=>source[id]),{now:clock,initialSaved:initial.saved,persist:records=>store.save(settings,records)});
     // The scheduler counts a step only after a verified move, read and successful storage acknowledgement.
     const adapter={
       setAllowed(ids){return base.setAllowed(ids);},
       async moveAsync(id,opts){
+        const stepAt=monotonic();
         const moved=await base.moveAsync(id,opts);
         if(!moved.ok)return moved;
         if(opts.signal.aborted)return result(false,'aborted',{clicked:moved.clicked});
@@ -79,25 +90,27 @@
         if(!saved.ok){engine.discard(batch.id);return result(false,saved.code,{clicked:moved.clicked});}
         for(const k of Object.keys(counts))counts[k]+=batch.stats[k];
         lastBatch=batch;
-        emit({code:'messages_saved',source_id:batch.source_id,...batch.stats,saved_count:saved.saved_count});
+        const stepMs=elapsed(stepAt,monotonic());measuredSteps++;totalStepMs+=stepMs;maxStepMs=Math.max(maxStepMs,stepMs);
+        emit({code:'messages_saved',source_id:batch.source_id,...batch.stats,saved_count:saved.saved_count,step_ms:Math.round(stepMs)});
         return moved;
       }
     };
     const scheduler=Cycle.create(adapter,{...cycleOptions,minChannels:1,onEvent(e){
       if(e.code==='step_failed')lastCode=e.navigationCode;
       if(e.code==='run_error')lastCode='run_error';
+      if(['completed','stopped','error'].includes(e.state)&&endAt===null)endAt=monotonic();
       emit(e);
     }});
     return Object.freeze({
       start(){
         if(started)return result(false,'reset_required');
-        started=true;
-        try {store.save(settings,initial.saved);}catch{lastCode='storage_failed';return result(false,'storage_failed');}
+        started=true;startAt=monotonic();
+        try {store.save(settings,initial.saved);}catch{lastCode='storage_failed';endAt=monotonic();return result(false,'storage_failed');}
         return scheduler.start(settings);
       },
       pause:()=>scheduler.pause(),resume:()=>scheduler.resume(),stop:()=>scheduler.stop(),done:()=>scheduler.done(),
-      snapshot:()=>({...scheduler.snapshot(),...counts,saved_count:engine.state().saved_count,lastCode,lastBatch})
+      snapshot:()=>({...scheduler.snapshot(),...counts,...metrics(),saved_count:engine.state().saved_count,lastCode,lastBatch})
     });
   }
-  return Object.freeze({KEY,IDS,source,defaults,validateSettings,createStore,clearStore,createRun});
+  return Object.freeze({KEY,IDS,source,defaults,validateSettings,createStore,clearStore,streamRows,createRun});
 });
