@@ -168,7 +168,7 @@ test('monitor browser global is exposed exclusively at monitor file path',()=>{
 
 // Execute the inline UI wiring against a tiny synthetic DOM (not a browser).
 function bootPanel(storage) {
-  const document={location:{protocol:'file:',pathname:'/repo/bot/fixtures/monitor.html'},defaultView:{getComputedStyle:()=>({display:'block',visibility:'visible'})}};
+  const document={location:{protocol:'file:',pathname:'/repo/bot/fixtures/monitor.html'},defaultView:{getComputedStyle:()=>({display:'block',visibility:'visible'})},visibilityState:'visible',listeners:{},addEventListener(k,fn){this.listeners[k]=fn;}};
   function make(tag='div'){
     const el={ownerDocument:document,isConnected:true,tagName:tag.toUpperCase(),attrs:{},children:[],listeners:{},dataset:{},textContent:'',value:'',checked:false,disabled:false,scrollHeight:0,scrollTop:0,
       setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k]??null;},
@@ -180,14 +180,16 @@ function bootPanel(storage) {
     return el;
   }
   const nodes={};
-  for(const id of ['allow','fixture','rows','header','panel','scenario','maxCycles','intervalMs','cycleDelayMs','timeoutMs','loadMs','status','storage-status','start','pause','resume','stop','clear','log','cycles','steps','clicks','new_count','already_saved','saved_count','edited_count','missing_count','events'])nodes[id]=make();
+  for(const id of ['allow','fixture','rows','header','panel','scenario','maxCycles','intervalMs','cycleDelayMs','timeoutMs','loadMs','status','storage-status','start','pause','resume','stop','clear','log','cycles','steps','clicks','new_count','already_saved','saved_count','edited_count','missing_count','events','elapsed_ms','step_avg_ms','step_max_ms','network-status'])nodes[id]=make();
   for(const id of Monitor.IDS){const box=make('input');box.value=id;nodes.allow.append(box);}
   nodes.fixture.setAttribute('data-fixture-root','bot-monitor-v1');nodes.header.setAttribute('data-fixture-header','');nodes.panel.setAttribute('data-fixture-panel','');nodes.fixture.append(nodes.rows,nodes.header,nodes.panel);
   nodes.scenario.value='normal';
   document.createElement=make;document.getElementById=id=>nodes[id];
   const html=fs.readFileSync(path.resolve(__dirname,'../fixtures/monitor.html'),'utf8');
   const inline=html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const context={document,window:{localStorage:storage,confirm:()=>true},FixtureMonitor:Monitor,setTimeout,clearTimeout};
+  const window={localStorage:storage,confirm:()=>true,navigator:{onLine:true},listeners:{},addEventListener(k,fn){this.listeners[k]=fn;}};
+  const context={document,window,FixtureMonitor:Monitor,setTimeout,clearTimeout};
+  nodes.document=document;nodes.window=window;
   vm.runInNewContext(inline,context);
   return nodes;
 }
@@ -202,4 +204,113 @@ test('inline panel boots idle, starts and restores saved state with no second au
   assert.equal(reload.saved_count.textContent,4);assert.equal(reload.allow.children[0].checked,true);assert.equal(reload.allow.children[1].checked,true);
   assert.equal(storage.writes(),writes);assert.equal(reload.status.textContent,'Остановлено. Выбери каналы и нажми «Старт».');
   await reload.start.click();assert.equal(reload.new_count.textContent,0);assert.equal(reload.already_saved.textContent,8);
+});
+
+function setupUI(ui,{ids=[A,B],cycles=1,scenario='normal',interval=0.1,load=0}={}){
+  ui.allow.children.forEach(c=>c.checked=ids.includes(c.value));
+  ui.maxCycles.value=String(cycles);ui.intervalMs.value=String(interval);ui.cycleDelayMs.value='0.1';ui.loadMs.value=String(load);ui.scenario.value=scenario;
+}
+async function until(fn,limit=1500){
+  const end=Date.now()+limit;
+  while(!fn()){if(Date.now()>end)throw new Error('condition_timeout');await new Promise(r=>setTimeout(r,10));}
+}
+test('background pause is latched until a manual resume; no auto restart or hidden resume',async()=>{
+  const ui=bootPanel(memory());setupUI(ui,{interval:0.3});
+  const done=ui.start.click();await until(()=>ui.steps.textContent===1);
+  ui.document.visibilityState='hidden';ui.document.listeners.visibilitychange();
+  assert.equal(ui.resume.disabled,true);ui.resume.click();
+  await new Promise(r=>setTimeout(r,350));
+  assert.equal(ui.steps.textContent,1);assert.equal(ui.clicks.textContent,'0');
+  ui.document.visibilityState='visible';ui.document.listeners.visibilitychange();
+  await new Promise(r=>setTimeout(r,150));assert.equal(ui.steps.textContent,1);
+  assert.equal(ui.resume.disabled,false);ui.resume.click();await done;
+  assert.equal(ui.steps.textContent,2);assert.match(ui.log.textContent,/background_pause/);
+  assert.match(ui.log.textContent,/foreground_manual_resume/);assert.equal(ui.status.textContent,'Все циклы завершены.');
+});
+test('hidden idle page refuses even a simulated start',async()=>{
+  const storage=memory(),ui=bootPanel(storage);setupUI(ui);
+  ui.document.visibilityState='hidden';ui.document.listeners.visibilitychange();
+  assert.equal(ui.start.disabled,true);await ui.start.click();assert.equal(storage.writes(),0);assert.equal(ui.saved_count.textContent,0);
+});
+test('offline and online events do not interrupt local-only processing',async()=>{
+  const ui=bootPanel(memory());setupUI(ui,{interval:0.2});
+  const done=ui.start.click();await until(()=>ui.steps.textContent===1);
+  ui.window.navigator.onLine=false;ui.window.listeners.offline();assert.match(ui['network-status'].textContent,/Сеть отключена/);
+  await done;assert.equal(ui.saved_count.textContent,4);assert.match(ui.log.textContent,/network_offline/);
+  ui.window.navigator.onLine=true;ui.window.listeners.online();assert.match(ui.log.textContent,/network_online/);
+});
+test('pagehide mid-run stops clicks, then a restored panel does not auto-start and reads only unsaved events',async()=>{
+  const storage=memory(),ui=bootPanel(storage);setupUI(ui,{interval:0.3});
+  const done=ui.start.click();await until(()=>ui.steps.textContent===1);
+  ui.window.listeners.pagehide();await done;
+  assert.equal(ui.saved_count.textContent,2);assert.equal(ui.clicks.textContent,'0');assert.equal(ui.status.textContent,'Остановлено.');
+  const writes=storage.writes(),reload=bootPanel(storage);assert.equal(reload.saved_count.textContent,2);
+  assert.equal(storage.writes(),writes);assert.match(reload.status.textContent,/Остановлено/);
+  await reload.start.click();assert.equal(reload.new_count.textContent,2);assert.equal(reload.already_saved.textContent,2);assert.equal(reload.saved_count.textContent,4);
+});
+test('changed synthetic message body in B interrupts cycle and preserves A',async()=>{
+  const ui=bootPanel(memory());setupUI(ui,{ids:[A,B,C],scenario:'dom'});await ui.start.click();
+  assert.match(ui.status.textContent,/ambiguous_body/);assert.equal(ui.steps.textContent,1);
+  assert.equal(ui.saved_count.textContent,2);assert.equal(ui.clicks.textContent,1);assert.match(ui.log.textContent,/run_summary/);
+});
+test('stream UI sees new messages each of three cycles and reports elapsed/latency',async()=>{
+  const ui=bootPanel(memory());setupUI(ui,{ids:[A,B,C],cycles:3,scenario:'stream'});
+  await ui.start.click();assert.equal(ui.steps.textContent,9);assert.equal(ui.new_count.textContent,12);
+  assert.equal(ui.already_saved.textContent,15);assert.equal(ui.saved_count.textContent,12);assert.equal(ui.missing_count.textContent,0);
+  assert.match(ui.log.textContent,/"measured_steps":9/);assert.ok(Number(ui.elapsed_ms.textContent)>0);
+});
+test('stream UI refreshes even one selected channel with no switches',async()=>{
+  const ui=bootPanel(memory());setupUI(ui,{ids:[A],cycles:3,scenario:'stream'});await ui.start.click();
+  assert.equal(ui.steps.textContent,3);assert.equal(ui.clicks.textContent,'0');assert.equal(ui.saved_count.textContent,4);assert.equal(ui.already_saved.textContent,5);
+});
+test('largest configured 20-cycle stream has no missing synthetic IDs and deterministic step latency',async()=>{
+  const f=fixture(),storage=memory(),store=Monitor.createStore(storage);
+  let time=0,round=0,readyAt=null,pendingId=null;
+  const setSnapshot=id=>{
+    f.open(id);f.panel.groups['[data-fixture-message]']=Monitor.streamRows(round).map(row=>post(row.message_id,row.text,row.published_at));
+  };
+  setSnapshot(A);
+  for(const r of f.rows){const id=r.attrs['data-fixture-peer-id'];r.onClick=()=>{f.open(id,{ready:false});readyAt=time+150;pendingId=id;};}
+  const sleep=async ms=>{time+=ms;if(readyAt!==null&&time>=readyAt){setSnapshot(pendingId);readyAt=null;pendingId=null;}};
+  const runner=Monitor.createRun(f.root,store,config({ids:[A,B,C],maxCycles:20,cycleDelayMs:200,timeoutMs:500}),{
+    monotonic:()=>time,clock:()=>new Date(Date.parse(when)+time).toISOString(),navigationOptions:{now:()=>time,sleep},cycleOptions:{sleep},
+    onEvent:e=>{if(e.code==='cycle_completed'&&e.cycles<20){round=e.cycles;setSnapshot(C);}}
+  });
+  const s=await complete({runner});
+  assert.equal(s.cycles,20);assert.equal(s.steps,60);assert.equal(f.clicks(),59);
+  assert.equal(s.saved_count,63);assert.equal(s.new_count,63);assert.equal(s.already_saved,627);assert.equal(s.missing_count,0);
+  assert.equal(s.measured_steps,60);assert.equal(s.step_avg_ms,148);assert.equal(s.step_max_ms,150);assert.equal(s.elapsed_ms,16650);
+  const keys=store.snapshot().saved.map(r=>r.source_id+'/'+r.message_id);
+  const expected=Monitor.IDS.flatMap(id=>Monitor.streamRows(19).map(r=>Monitor.source[id]+'/'+r.message_id));
+  assert.deepEqual([...keys].sort(),[...expected].sort());
+  assert.equal(new Set(keys).size,63);
+});
+test('late readiness after a throttled timer exceeds monotonic deadline and no timestamps are saved for B',async()=>{
+  const f=fixture(),storage=memory(),store=Monitor.createStore(storage);let time=0;
+  f.rows[1].onClick=()=>f.open(B,{ready:false});
+  const runner=Monitor.createRun(f.root,store,config({ids:[A,B,C],maxCycles:1,timeoutMs:100}),{
+    monotonic:()=>time,clock:()=>when,cycleOptions:{sleep:async ms=>{time+=ms;}},
+    navigationOptions:{now:()=>time,sleep:async()=>{time+=250;f.open(B);}}});
+  const s=await complete({runner});
+  assert.equal(s.state,'error');assert.equal(s.lastCode,'load_timeout');assert.equal(s.steps,1);
+  assert.equal(s.saved_count,2);assert.equal(f.rows[2].clicks,0);assert.equal(s.measured_steps,1);
+});
+test('lost readback after actual write must stop, reload reconciles stored snapshot without duplicates',async()=>{
+  const f=fixture(),storage=memory(),r=run(f,storage,config({ids:[A,B,C],maxCycles:1}));
+  const get=storage.getItem,set=storage.setItem;let failRead=false;
+  storage.getItem=k=>{if(failRead){failRead=false;throw Error('readback unavailable');}return get(k);};
+  storage.setItem=(k,v)=>{set(k,v);if(JSON.parse(v).saved.some(x=>x.source_id===Monitor.source[B]))failRead=true;};
+  const s=await complete(r);
+  assert.equal(s.lastCode,'storage_failed');assert.equal(s.saved_count,2);assert.equal(f.rows[2].clicks,0);
+  storage.getItem=get;storage.setItem=set;
+  assert.equal(Monitor.createStore(storage).snapshot().saved.length,4);
+  const next=await complete(run(fixture(),storage,config({ids:[A,B,C],maxCycles:1})));
+  assert.equal(next.new_count,2);assert.equal(next.already_saved,4);assert.equal(next.saved_count,6);
+});
+test('panel write error requires reload and restores the committed subset',async()=>{
+  const storage=memory(),ui=bootPanel(storage);setupUI(ui,{ids:[A,B,C],scenario:'storage'});
+  await ui.start.click();assert.match(ui.status.textContent,/storage_failed/);assert.equal(ui.start.disabled,true);
+  assert.match(ui['storage-status'].textContent,/Обнови/);assert.equal(ui.saved_count.textContent,2);
+  const reload=bootPanel(storage);assert.equal(reload.saved_count.textContent,2);assert.equal(reload.start.disabled,false);
+  setupUI(reload,{ids:[A,B,C]});await reload.start.click();assert.equal(reload.saved_count.textContent,6);assert.equal(reload.new_count.textContent,4);
 });
