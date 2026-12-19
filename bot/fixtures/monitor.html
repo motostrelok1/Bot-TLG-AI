@@ -185,7 +185,10 @@ function onEvent(e){
   render(runner.snapshot());controls();
   const messages={running:'Обход выполняется',paused:'Пауза: обход приостановлен',pausing:'Пауза после текущего шага',stopping:'Остановка…',stopped:'Остановлено',completed:'Все циклы завершены',error:'Обход остановлен из-за ошибки'};
   if(e.code==='step_failed'){status('Ошибка: '+e.navigationCode,'error');return;}
-  if(e.code==='messages_saved'){status('Сообщения сохранены · '+e.source_id,'ok');return;}
+  if(e.code==='messages_saved'){
+    $('storage-status').textContent='Хранилище: '+e.saved_count+' тестовых сообщений.';
+    status('Сообщения сохранены · '+e.source_id,'ok');return;
+  }
   if(e.code==='state')status(messages[e.state]||e.state,e.state==='completed'?'ok':e.state==='error'?'error':'');
 }
 $('start').addEventListener('click',async()=>{
