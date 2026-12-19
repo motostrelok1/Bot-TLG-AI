@@ -11,7 +11,7 @@
 <body>
 <main>
 <h1>Панель обхода и чтения каналов</h1>
-<p class="muted">Этап 6. Только вымышленные источники. Сохранение в браузере, без Telegram и сетевых запросов.</p>
+<p class="muted">Этап 7. Только вымышленные источники. Сохранение в браузере и ручной офлайн-обмен с MVP.</p>
 <div class="layout">
 <section class="card">
 <h2>Настройки</h2>
@@ -72,6 +72,21 @@
 </div>
 </section>
 <section class="card" style="grid-column:1/-1">
+<h2>Передача событий в MVP</h2>
+<div class="metrics">
+<div class="metric">Ожидают подтверждения<strong id="outbox-pending">0</strong></div>
+<div class="metric">Подтверждены MVP<strong id="outbox-confirmed">0</strong></div>
+<div class="metric">До этапа 7 (не в очереди)<strong id="outbox-legacy">0</strong></div>
+<div class="metric">Активный пакет<strong id="outbox-batch">0</strong></div>
+</div>
+<div class="actions">
+<button id="export-batch" disabled>Скачать пакет JSON</button>
+<label class="secondary">Загрузить квитанцию MVP <input id="receipt-file" type="file" accept=".json,application/json" disabled></label>
+</div>
+<p class="status" id="transfer-status" role="status" aria-live="polite">Нет активного пакета.</p>
+<p class="muted">Скачивание не подтверждает доставку. Импортируй файл через bot/tools/import-fixture-batch.cjs в выделенную тестовую БД и загрузи созданную квитанцию. Пока она не подтверждена, повторное скачивание выдаёт тот же пакет.</p>
+</section>
+<section class="card" style="grid-column:1/-1">
 <h2>Журнал работы</h2>
 <pre id="log">—</pre>
 <p class="muted">Последний сохранённый пакет новых тестовых событий (JSON).</p>
@@ -82,6 +97,7 @@
 <script src="../src/fixture-navigation.js"></script>
 <script src="../src/fixture-cycle.js"></script>
 <script src="../src/fixture-events.js"></script>
+<script src="../src/fixture-outbox.js"></script>
 <script src="../src/fixture-monitor.js"></script>
 <script>
 (function(){
@@ -90,7 +106,23 @@ const $=id=>document.getElementById(id),fixture=$('fixture'),rows=$('rows'),head
 const names={'fixture-1':'Канал А','fixture-2':'Канал Б','fixture-3':'Канал В'};
 const fields=['maxCycles','intervalMs','cycleDelayMs','timeoutMs','loadMs'],checks=Array.from($('allow').querySelectorAll('input'));
 const hidden=()=>document.visibilityState==='hidden';
-let store=null,runner=null,busy=false,clicks=0,logs=[],timer=null,config=FixtureMonitor.defaults(),storageBroken=false,round=0;
+let store=null,runner=null,busy=false,clicks=0,logs=[],timer=null,config=FixtureMonitor.defaults(),storageBroken=false,transferBusy=false,round=0;
+function transferStatus(message,tone=''){$('transfer-status').textContent=message;$('transfer-status').dataset.tone=tone;}
+function refreshTransfer(){
+  const snapshot=store?.snapshot();
+  $('outbox-pending').textContent=snapshot?.queued.length??'—';
+  $('outbox-confirmed').textContent=snapshot?.confirmed.length??'—';
+  $('outbox-legacy').textContent=snapshot?.legacy.length??'—';
+  $('outbox-batch').textContent=snapshot?.active?.keys.length??0;
+  $('export-batch').textContent=snapshot?.active?'Скачать тот же пакет':'Скачать пакет JSON';
+  $('export-batch').disabled=busy||transferBusy||storageBroken||!snapshot?.queued.length;
+  $('receipt-file').disabled=busy||transferBusy||storageBroken||!snapshot?.active;
+}
+function transferError(e){
+  if(['storage_conflict','storage_unconfirmed','storage_limit'].includes(e?.message)){
+    storageBroken=true;transferStatus('Хранилище не подтверждено. Обнови страницу и повтори проверку квитанции.','error');
+  }else transferStatus('Операция не подтверждена: '+(e?.message==='receipt_digest_mismatch'?'содержимое пакета не совпадает':'файл или состояние не подходят')+'. Очередь не очищена.','error');
+}
 function status(message,tone=''){$('status').textContent=message;$('status').dataset.tone=tone;}
 function log(e){logs.push(JSON.stringify(e));if(logs.length>300)logs.shift();$('log').textContent=logs.join('\n');$('log').scrollTop=$('log').scrollHeight;}
 function stopTimer(){if(timer!==null)clearTimeout(timer);timer=null;}
@@ -109,7 +141,7 @@ function init(){
     const saved=store.snapshot();restoreFields(saved.settings);
     $('saved_count').textContent=saved.saved.length;
     $('storage-status').textContent='Хранилище: '+saved.saved.length+' тестовых сообщений. Открой этот же файл для восстановления.';
-    storageBroken=false;status('Остановлено. Выбери каналы и нажми «Старт».');
+    storageBroken=false;transferStatus(saved.active?'Активный пакет восстановлен. Скачай его повторно или загрузи квитанцию.':'Нет активного пакета.');status('Остановлено. Выбери каналы и нажми «Старт».');
   }catch(e){
     store=null;storageBroken=true;restoreFields(FixtureMonitor.defaults());
     $('saved_count').textContent='—';$('storage-status').textContent='Хранилище не открыто.';
@@ -120,11 +152,11 @@ function init(){
 function controls(){
   const state=runner?.snapshot().state??'idle';
   for(const el of [...checks,...fields.map($),scenario])el.disabled=busy;
-  $('start').disabled=busy||storageBroken||hidden();
+  $('start').disabled=busy||transferBusy||storageBroken||hidden();
   $('pause').disabled=!busy||state!=='running';
   $('resume').disabled=!busy||hidden()||!['paused','pausing'].includes(state);
   $('stop').disabled=!busy||!['running','paused','pausing'].includes(state);
-  $('clear').disabled=busy;
+  $('clear').disabled=busy||transferBusy;refreshTransfer();
 }
 const sample=(id,text,time='2026-12-18T15:00:00+03:00',kind='text')=>({id,text,time,kind});
 function samples(id){
@@ -192,7 +224,7 @@ function onEvent(e){
   if(e.code==='state')status(messages[e.state]||e.state,e.state==='completed'?'ok':e.state==='error'?'error':'');
 }
 $('start').addEventListener('click',async()=>{
-  if(busy||!store||hidden())return;
+  if(busy||transferBusy||!store||hidden())return;
   try {config=readSettings();}catch{status('Выбери 1–3 канала и проверь интервалы.','error');return;}
   clicks=0;round=0;logs=[];$('clicks').textContent='0';$('log').textContent='—';$('events').textContent='[]';stopTimer();showView('fixture-1');
   const chosen=scenario.value;
@@ -233,9 +265,37 @@ $('pause').addEventListener('click',()=>runner?.pause());
 $('resume').addEventListener('click',()=>{if(!hidden())runner?.resume();});
 $('stop').addEventListener('click',()=>runner?.stop());
 $('clear').addEventListener('click',()=>{
-  if(busy||!window.confirm('Удалить сохранённые тестовые сообщения и настройки только этого стенда?'))return;
+  if(busy||transferBusy||!window.confirm('Удалить все локальные тестовые сообщения, настройки и очередь передачи, включая неподтверждённые пакеты?'))return;
   try{FixtureMonitor.clearStore(window.localStorage);runner=null;logs=[];$('log').textContent='—';$('events').textContent='[]';$('cycles').textContent='0 / 0';for(const k of ['steps','clicks','new_count','already_saved','edited_count','missing_count','elapsed_ms','step_avg_ms','step_max_ms'])$(k).textContent='0';scenario.value='normal';round=0;showView('fixture-1');init();}
   catch{status('Не удалось очистить локальные данные.','error');}
+});
+// Explicit local file exchange. No HTTP or automatic retries.
+$('export-batch').addEventListener('click',()=>{
+  if(busy||transferBusy||storageBroken||!store||!store.snapshot().queued.length)return;
+  try{
+    const existing=store.currentBatch();
+    const batch=store.prepareBatch(existing?.id??window.crypto.randomUUID());
+    const url=window.URL.createObjectURL(new window.Blob([JSON.stringify(batch.events,null,2)],{type:'application/json'}));
+    try{
+      const anchor=document.createElement('a');anchor.href=url;anchor.download='bot-batch-'+batch.id+'.json';
+      document.body.append(anchor);anchor.click();anchor.remove();
+    }finally{setTimeout(()=>window.URL.revokeObjectURL(url),1000);}
+    transferStatus('Пакет '+batch.id+' подготовлен: '+batch.events.length+' событий. Ожидается квитанция MVP.');
+  }catch(e){transferError(e);}
+  controls();
+});
+$('receipt-file').addEventListener('change',async()=>{
+  const input=$('receipt-file'),file=input.files?.[0];input.value='';
+  if(busy||transferBusy||storageBroken||!file||!store||!store.currentBatch())return;
+  transferBusy=true;controls();
+  try{
+    if(file.size>500000)throw Error('invalid_receipt');
+    const receipt=JSON.parse(await file.text());
+    const result=await store.applyReceipt(receipt);
+    if(result.ok)transferStatus('MVP подтвердил '+result.total+' событий. Пакет закрыт.','ok');
+    else transferStatus('Частичная квитанция: '+result.verified+' из '+result.total+'. Весь пакет остаётся в очереди. Повтори импорт.','error');
+  }catch(e){transferError(e);}
+  finally{transferBusy=false;controls();}
 });
 scenario.addEventListener('change',()=>{if(!busy){round=0;stopTimer();showView('fixture-1');}});
 // Local fixtures need no network; connectivity is informational only.

@@ -1,10 +1,10 @@
-/* Stages 5–6: compose the local synthetic adapters; durable acknowledgement is a local test only. */
+/* Stages 5–7: compose the local synthetic adapters; durable acknowledgement is a local test only. */
 (function(factory){
   'use strict';
-  if(typeof module==='object'&&module.exports) module.exports=factory(require('./fixture-navigation.js'),require('./fixture-cycle.js'),require('./fixture-events.js'));
+  if(typeof module==='object'&&module.exports) module.exports=factory(require('./fixture-navigation.js'),require('./fixture-cycle.js'),require('./fixture-events.js'),require('./fixture-outbox.js'));
   else if(typeof window!=='undefined'&&window.location.protocol==='file:'&&window.location.pathname.endsWith('/fixtures/monitor.html'))
-    window.FixtureMonitor=factory(window.FixtureNavigation,window.FixtureCycle,window.FixtureEvents);
-})(function(Navigation,Cycle,Events){
+    window.FixtureMonitor=factory(window.FixtureNavigation,window.FixtureCycle,window.FixtureEvents,window.FixtureOutbox);
+})(function(Navigation,Cycle,Events,Outbox){
   'use strict';
   const KEY='bot-tlg-ai:synthetic-monitor:v1';
   const IDS=Navigation.IDS;
@@ -20,8 +20,24 @@
     return {ids:[...x.ids],maxCycles:x.maxCycles,intervalMs:x.intervalMs,cycleDelayMs:x.cycleDelayMs,timeoutMs:x.timeoutMs,loadMs:x.loadMs};
   }
   function validated(x){
-    if(!x||x.version!==1)throw new Error('invalid_state');
-    return {version:1,settings:validateSettings(x.settings,{allowEmpty:true}),saved:Events.validateSaved(x.saved)};
+    if(!x||![1,2].includes(x.version))throw new Error('invalid_state');
+    const saved=Events.validateSaved(x.saved),settings=validateSettings(x.settings,{allowEmpty:true});
+    const savedKeys=new Set(saved.map(Outbox.key));
+    if(x.version===1)return {version:2,settings,saved,queued:[],confirmed:[],legacy:[...savedKeys],active:null};
+    const queued=Events.validateSaved(x.queued),claimed=new Set();
+    const claim=k=>{if(!savedKeys.has(k)||claimed.has(k))throw Error('invalid_state');claimed.add(k);};
+    queued.forEach(e=>claim(Outbox.key(e)));
+    if(!Array.isArray(x.confirmed)||!Array.isArray(x.legacy))throw Error('invalid_state');
+    x.confirmed.forEach(claim);x.legacy.forEach(claim);
+    if(claimed.size!==savedKeys.size)throw Error('invalid_state');
+    let active=null;
+    if(x.active!==null){
+      const a=x.active,queueKeys=new Set(queued.map(Outbox.key));
+      if(!a||!Outbox.batchId(a.id)||!Array.isArray(a.keys)||a.keys.length<1||
+        new Set(a.keys).size!==a.keys.length||!a.keys.every(k=>queueKeys.has(k)))throw Error('invalid_state');
+      active={id:a.id,keys:[...a.keys]};
+    }
+    return {version:2,settings,saved,queued,confirmed:[...x.confirmed],legacy:[...x.legacy],active};
   }
   function createStore(storage){
     if(typeof storage?.getItem!=='function'||typeof storage?.setItem!=='function')throw new Error('storage_unavailable');
@@ -29,20 +45,58 @@
     try{raw=storage.getItem(KEY);}catch{throw new Error('storage_unavailable');}
     let state;
     try {
-      if(raw===null)state={version:1,settings:defaults(),saved:[]};
+      if(raw===null)state=validated({version:1,settings:defaults(),saved:[]});
       else {if(typeof raw!=='string'||raw.length>1000000)throw new Error();state=validated(JSON.parse(raw));}
     } catch{throw new Error('invalid_state');}
+    function ensureCurrent(){
+      let value;try{value=storage.getItem(KEY);}catch{throw Error('storage_unconfirmed');}
+      if(value!==raw)throw Error('storage_conflict');
+    }
+    function commit(value){
+      const next=validated(value),serialized=JSON.stringify(next);
+      if(serialized.length>1000000)throw new Error('storage_limit');
+      // Single-tab contract; reject an observed stale snapshot rather than overwriting it.
+      ensureCurrent();
+      try{storage.setItem(KEY,serialized);if(storage.getItem(KEY)!==serialized)throw Error();}
+      catch{throw Error('storage_unconfirmed');}
+      raw=serialized;state=next;
+    }
+    function batch(){
+      if(!state.active)return null;
+      const map=new Map(state.queued.map(e=>[Outbox.key(e),e]));
+      return {id:state.active.id,events:state.active.keys.map(k=>map.get(k))};
+    }
     return Object.freeze({
       snapshot:()=>validated(state),
       save(settings,records){
-        const next=validated({version:1,settings,saved:records});
-        const value=JSON.stringify(next);
-        if(value.length>1000000)throw new Error('storage_limit');
-        // Single-tab contract; reject an observed stale snapshot rather than overwriting it.
-        if(storage.getItem(KEY)!==raw)throw new Error('storage_conflict');
-        storage.setItem(KEY,value);
-        if(storage.getItem(KEY)!==value)throw new Error('storage_unconfirmed');
-        raw=value;state=next;
+        const saved=Events.validateSaved(records),keys=new Set(saved.map(Outbox.key)),previous=new Set(state.saved.map(Outbox.key));
+        if([...previous].some(k=>!keys.has(k)))throw Error('saved_history_missing');
+        const added=saved.filter(e=>!previous.has(Outbox.key(e)));
+        // First observed version and local acknowledgement persist together; edits never alter the queue.
+        commit({...state,settings,saved,queued:[...state.queued,...added]});
+      },
+      prepareBatch(id){
+        ensureCurrent();
+        if(state.active)return batch();
+        if(!state.queued.length)throw Error('empty_queue');
+        if(!Outbox.batchId(id))throw Error('invalid_batch_id');
+        commit({...state,active:{id,keys:state.queued.map(Outbox.key)}});
+        return batch();
+      },
+      currentBatch:batch,
+      async applyReceipt(receipt){
+        const current=batch();
+        if(!current)throw Error('no_active_batch');
+        const all=Outbox.validateReceipt(receipt,current,current.events),sha256=receipt.sha256;
+        const verified=receipt.results.filter(r=>r.status==='verified').length;
+        if(sha256!==await Outbox.digest(current.events))throw Error('receipt_digest_mismatch');
+        if(state.active?.id!==current.id)throw Error('batch_changed');
+        ensureCurrent();
+        if(!all)return {ok:false,code:'partial_receipt',verified,total:current.events.length};
+        const keys=new Set(current.events.map(Outbox.key));
+        commit({...state,queued:state.queued.filter(e=>!keys.has(Outbox.key(e))),
+          confirmed:[...state.confirmed,...keys],active:null});
+        return {ok:true,code:'confirmed',total:keys.size};
       }
     });
   }

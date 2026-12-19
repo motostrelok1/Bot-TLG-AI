@@ -6,3 +6,9 @@ var/
 .env
 .env.*
 node_modules/
+# Stage 7 manual exchange artifacts (keep workspaces outside repository).
+bot-batch-*.json
+receipt-*.json
+stage7-workspace.json
+synthetic-stage7.sqlite*
+import.lock
