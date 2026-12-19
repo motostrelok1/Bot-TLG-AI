@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Циклический обход — Bot-TLG-AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#172333;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px 22px}h1{font-size:28px;margin:0 0 5px;line-height:1.25}h2{font-size:18px;margin:0 0 14px}p{margin:0 0 12px}
+.muted{font-size:14px;color:#536477}.eyebrow{font-size:12px;color:#245293;font-weight:700;margin-bottom:6px}
+.layout{display:grid;grid-template-columns:minmax(290px,1fr) minmax(360px,1.5fr);gap:18px;margin-top:20px}
+.card{border:1px solid #dbe3ed;border-radius:12px;background:#fff;padding:20px;min-width:0}
+label{display:block;font-weight:600;font-size:14px}.check{font-weight:400;display:flex;align-items:center;gap:8px}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
+select,input[type=number],button{font:inherit}select,input[type=number]{display:block;width:100%;padding:8px 9px;border:1px solid #bdcbd9;border-radius:7px;color:#172333;background:#fff;margin-top:5px}
+fieldset{border:0;padding:0;margin:14px 0 0;display:grid;gap:6px}legend{font-weight:600;font-size:14px;margin:0 0 5px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}.btn{border:1px solid #245293;background:#245293;color:#fff;padding:9px 14px;border-radius:7px;font-weight:600;cursor:pointer}
+.btn.secondary{background:white;color:#245293}.btn.stop{background:#a12b32;border-color:#a12b32;color:white}button:disabled,input:disabled,select:disabled{opacity:.55;cursor:not-allowed}
+.btn:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #86b2f1;outline-offset:2px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:18px}
+.stat{border:1px solid #e0e6ef;border-radius:8px;padding:11px;background:#f9fafc}.stat strong{display:block;font-size:23px;overflow-wrap:anywhere}.stat span{font-size:12px;color:#536477}
+.fixture{display:grid;grid-template-columns:minmax(140px,1fr) minmax(175px,1.3fr);gap:14px}
+.row{display:block;width:100%;text-align:left;padding:10px;border:1px solid #dbe3ed;background:white;border-radius:7px;margin:0 0 7px;color:#172333;cursor:default}
+.row.active{box-shadow:inset 3px 0 #245293;background:#eaf1ff;border-color:#a9c1ed}
+.view{border-left:1px solid #dbe3ed;padding-left:14px;min-width:0}#fixture-header{font-weight:700;overflow-wrap:anywhere}
+#fixture-panel{margin-top:12px;padding:14px;background:#f4f6fa;border-radius:7px;overflow-wrap:anywhere;min-height:54px}
+#result{padding:13px;border-radius:7px;background:#eef3fa;margin:14px 0 0;overflow-wrap:anywhere}
+#result[data-tone="ok"]{background:#e5f5ec;color:#125b36}#result[data-tone="error"]{background:#fce9e8;color:#99282b}
+#log{font:12px/1.6 ui-monospace,monospace;background:#f5f7fa;padding:12px;height:210px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:7px}
+[hidden]{display:none!important}@media(max-width:770px){main{padding:18px 12px}.layout{grid-template-columns:1fr}.fixture{grid-template-columns:1fr}.view{border-left:0;border-top:1px solid #dbe3ed;padding:10px 0 0}.stat strong{font-size:20px}}
+</style>
+</head>
+<body>
+<main>
+<div class="eyebrow">Этап 3 · локальный синтетический стенд</div>
+<h1>Автоматический обход каналов</h1>
+<p class="muted">Только вымышленные данные. Без Telegram и сетевых запросов. Обход начинается исключительно после нажатия «Старт».</p>
+<div class="layout">
+<section class="card">
+<h2>Настройки обхода</h2>
+<label>Сценарий
+<select id="scenario">
+<option value="normal">Обычная загрузка</option>
+<option value="never-ready">Канал Б не загружается</option>
+<option value="wrong-destination">Вместо Б открывается В</option>
+<option value="duplicate">Дублирующаяся строка Б</option>
+<option value="post-mismatch">Заголовок не совпадает после клика</option>
+</select></label>
+<fieldset><legend>Разрешённые каналы (выбери 2–3)</legend>
+<label class="check"><input name="allowed" type="checkbox" value="fixture-1"> Канал А</label>
+<label class="check"><input name="allowed" type="checkbox" value="fixture-2"> Канал Б</label>
+<label class="check"><input name="allowed" type="checkbox" value="fixture-3"> Канал В</label>
+</fieldset>
+<div class="form-grid">
+<label>Количество циклов<input id="max-cycles" type="number" min="1" max="20" step="1" value="2"></label>
+<label>Между каналами, сек.<input id="interval" type="number" min="0.1" max="60" step="0.1" value="3"></label>
+<label>Между циклами, сек.<input id="cycle-delay" type="number" min="0.1" max="60" step="0.1" value="5"></label>
+<label>Таймаут загрузки, сек.<input id="timeout" type="number" min="0.1" max="30" step="0.1" value="3"></label>
+<label>Имитация загрузки, сек.<input id="load-delay" type="number" min="0" max="30" step="0.1" value="0.5"></label>
+</div>
+<div class="actions">
+<button type="button" class="btn" id="start">Старт</button>
+<button type="button" class="btn secondary" id="pause" disabled>Пауза</button>
+<button type="button" class="btn secondary" id="resume" disabled>Продолжить</button>
+<button type="button" class="btn stop" id="stop" disabled>Стоп</button>
+<button type="button" class="btn secondary" id="reset">Сбросить</button>
+</div>
+<p id="result" role="status" aria-live="polite">Ожидание запуска</p>
+</section>
+<section class="card">
+<h2>Состояние обхода</h2>
+<div class="stats">
+<div class="stat"><span>Завершено циклов</span><strong id="cycles">0 / 0</strong></div>
+<div class="stat"><span>Проверено каналов</span><strong id="steps">0</strong></div>
+<div class="stat"><span>Кликов</span><strong id="clicks">0</strong></div>
+</div>
+<div class="fixture" id="fixture" data-fixture-root="bot-navigation-v1">
+<div id="rows" aria-label="Список вымышленных каналов"></div>
+<div class="view"><div id="fixture-header" data-fixture-header></div><div id="fixture-panel" data-fixture-panel></div></div>
+</div>
+<p class="muted" style="margin-top:12px">Управление через кнопки слева. Ссылок на настоящие каналы нет.</p>
+<h2>Журнал</h2>
+<pre id="log" aria-live="off">—</pre>
+</section>
+</div>
+</main>
+<script src="../src/fixture-navigation.js"></script>
+<script src="../src/fixture-cycle.js"></script>
+<script>
+(function(){
+  'use strict';
+  const byId=id=>document.getElementById(id);
+  const fixture=byId('fixture'),rows=byId('rows'),header=byId('fixture-header'),panel=byId('fixture-panel');
+  const output=byId('result'),log=byId('log'),scenario=byId('scenario');
+  const checks=()=>Array.from(document.querySelectorAll('input[name="allowed"]'));
+  const names={'fixture-1':'Канал А','fixture-2':'Канал Б','fixture-3':'Канал В'};
+  const phaseNames={idle:'Ожидание запуска',ready:'Следующий переход',moving:'Ожидание готовности канала',channel_delay:'Пауза между каналами',cycle_delay:'Пауза между циклами',paused:'Пауза',stopping:'Останавливается',stopped:'Остановлено',completed:'Все циклы завершены',error:'Остановлено из-за ошибки'};
+  const errors={not_allowed:'Канал не разрешён',target_ambiguous:'Две видимые строки с одинаковым ID',wrong_destination:'Открылся не тот канал',load_timeout:'Таймаут загрузки',postcheck_failed:'Состояние после перехода не подтверждено',precheck_failed:'Исходное состояние не подтверждено',identity_mismatch:'ID не совпадают',view_not_ready:'Область не готова',result_mismatch:'ID результата не соответствует цели',target_missing:'Целевой канал отсутствует'};
+  const settings=['scenario','max-cycles','interval','cycle-delay','timeout','load-delay'];
+  let runner,clicks=0,pendingTimer=null,loadMs=500,lines=[];
+  const active=s=>['running','paused','pausing','stopping'].includes(s);
+  function stopTimer(){if(pendingTimer!==null)clearTimeout(pendingTimer);pendingTimer=null;}
+  function showView(id,{headerId=id,ready=true}={}){
+    for(const row of rows.querySelectorAll('[data-fixture-row]'))row.classList.toggle('active',row.getAttribute('data-fixture-peer-id')===id);
+    header.setAttribute('data-fixture-peer-id',headerId);header.textContent=names[headerId]||'—';
+    panel.setAttribute('data-fixture-peer-id',id);panel.setAttribute('data-fixture-ready',String(ready));
+    panel.textContent=ready?'Синтетическая область: '+names[id]:'Загрузка…';
+  }
+  function makeRow(id){
+    const row=document.createElement('button');row.type='button';row.className='row';
+    row.setAttribute('data-fixture-row','');row.setAttribute('data-fixture-peer-id',id);row.setAttribute('data-fixture-kind','channel');row.textContent=names[id];
+    row.addEventListener('click',e=>{
+      // The fixture's scheduler is the only UI path for a simulated click.
+      if(e.isTrusted)return;
+      clicks++;byId('clicks').textContent=String(clicks);
+      stopTimer();
+      if(id==='fixture-2'&&scenario.value==='wrong-destination'){showView('fixture-3');return;}
+      if(id==='fixture-2'&&scenario.value==='post-mismatch'){showView(id,{headerId:'fixture-3'});return;}
+      if(id==='fixture-2'&&scenario.value==='never-ready'){showView(id,{ready:false});return;}
+      if(loadMs===0){showView(id);return;}
+      showView(id,{ready:false});
+      pendingTimer=setTimeout(()=>{pendingTimer=null;showView(id);},loadMs);
+    });
+    rows.appendChild(row);
+  }
+  function refresh(s){
+    const busy=active(s.state),lock=s.state!=='idle';
+    for(const id of settings)byId(id).disabled=lock;
+    for(const box of checks())box.disabled=lock;
+    byId('start').disabled=lock;
+    byId('pause').disabled=s.state!=='running';
+    byId('resume').disabled=!['paused','pausing'].includes(s.state);
+    byId('stop').disabled=!['running','paused','pausing'].includes(s.state);
+    byId('reset').disabled=busy;
+    byId('cycles').textContent=s.cycles+' / '+s.maxCycles;
+    byId('steps').textContent=String(s.steps);
+    if(!busy&&s.state!=='idle')stopTimer();
+  }
+  function report(e){
+    refresh(e);
+    let message=e.state==='pausing'?'Пауза после завершения уже начатого перехода':phaseNames[e.phase]||e.state;
+    if(e.targetId&&['running','pausing','paused','error'].includes(e.state))message+=' — '+names[e.targetId];
+    if(e.code==='step_failed')message='Ошибка: '+(errors[e.navigationCode]||e.navigationCode)+(e.reason?' / '+(errors[e.reason]||e.reason):'')+'. Сбрось стенд перед новым запуском.';
+    else if(e.state==='error')message+=': '+e.code+'. Нужен сброс.';
+    output.textContent=message;output.dataset.tone=e.state==='error'?'error':e.state==='completed'?'ok':'';
+    lines.push(JSON.stringify(e));if(lines.length>200)lines.shift();
+    log.textContent=lines.join('\n');log.scrollTop=log.scrollHeight;
+  }
+  function reset(){
+    if(runner&&active(runner.snapshot().state))return;
+    stopTimer();rows.replaceChildren();lines=[];log.textContent='—';clicks=0;byId('clicks').textContent='0';
+    checks().forEach(c=>{c.checked=false;});
+    Object.keys(names).forEach(makeRow);
+    if(scenario.value==='duplicate')makeRow('fixture-2');
+    showView('fixture-1');
+    try{
+      const nav=window.FixtureNavigation.create(fixture);
+      runner=window.FixtureCycle.create(nav,{onEvent:report});
+      refresh(runner.snapshot());output.textContent='Ожидание запуска';output.dataset.tone='';
+    }catch{byId('start').disabled=true;output.textContent='Открой локальный файл bot/fixtures/cycle.html вместе с папкой bot/src.';output.dataset.tone='error';}
+  }
+  const num=id=>byId(id).valueAsNumber;
+  const millis=id=>Math.round(num(id)*1000);
+  byId('start').addEventListener('click',()=>{
+    const load=millis('load-delay');
+    if(!Number.isInteger(load)||load<0||load>30000){output.textContent='Некорректное время имитации загрузки.';output.dataset.tone='error';return;}
+    loadMs=load;
+    const r=runner.start({ids:checks().filter(c=>c.checked).map(c=>c.value),maxCycles:num('max-cycles'),intervalMs:millis('interval'),cycleDelayMs:millis('cycle-delay'),timeoutMs:millis('timeout')});
+    if(!r.ok){output.textContent=r.code==='invalid_config'?'Выбери 2–3 канала и корректные значения времени (0,1–60 сек.) и циклов (1–20).':r.code;output.dataset.tone='error';}
+  });
+  byId('pause').addEventListener('click',()=>runner.pause());
+  byId('resume').addEventListener('click',()=>runner.resume());
+  byId('stop').addEventListener('click',()=>runner.stop());
+  byId('reset').addEventListener('click',reset);scenario.addEventListener('change',reset);
+  reset();
+})();
+</script>
+</body>
+</html>
