@@ -3,6 +3,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const Monitor=require('../src/fixture-monitor.js');
 const Events=require('../src/fixture-events.js');
+const Outbox=require('../src/fixture-outbox.js');
+const {randomUUID}=require('node:crypto');
 const [A,B,C]=Monitor.IDS;
 const when='2026-12-18T12:00:00.000Z';
 const config=(extra={})=>({...Monitor.defaults(),ids:[A,B],intervalMs:100,cycleDelayMs:100,timeoutMs:100,...extra});
@@ -151,17 +153,17 @@ test('root guard denies non-local or wrong marker before reading',()=>{
     assert.throws(()=>run(fixture(opts),memory()),/fixture_only/);
   }
 });
-test('file UI uses four local scripts and inline JavaScript compiles',()=>{
+test('file UI uses five local scripts and inline JavaScript compiles',()=>{
   const file=path.resolve(__dirname,'../fixtures/monitor.html'),html=fs.readFileSync(file,'utf8');
   const refs=[...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m=>m[1]);
-  assert.deepEqual(refs,['../src/fixture-navigation.js','../src/fixture-cycle.js','../src/fixture-events.js','../src/fixture-monitor.js']);
+  assert.deepEqual(refs,['../src/fixture-navigation.js','../src/fixture-cycle.js','../src/fixture-events.js','../src/fixture-outbox.js','../src/fixture-monitor.js']);
   for(const ref of refs)assert.ok(fs.existsSync(path.resolve(path.dirname(file),ref)));
   assert.doesNotThrow(()=>new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]));
 });
 test('monitor browser global is exposed exclusively at monitor file path',()=>{
   const code=fs.readFileSync(path.resolve(__dirname,'../src/fixture-monitor.js'),'utf8');
   for(const [protocol,pathname,ok] of [['https:','/fixtures/monitor.html',false],['file:','/fixtures/messages.html',false],['file:','/fixtures/monitor.html',true]]){
-    const window={location:{protocol,pathname},FixtureNavigation:require('../src/fixture-navigation.js'),FixtureCycle:require('../src/fixture-cycle.js'),FixtureEvents:Events};
+    const window={location:{protocol,pathname},FixtureNavigation:require('../src/fixture-navigation.js'),FixtureCycle:require('../src/fixture-cycle.js'),FixtureEvents:Events,FixtureOutbox:Outbox};
     vm.runInNewContext(code,{window});assert.equal(Boolean(window.FixtureMonitor),ok);
   }
 });
@@ -180,16 +182,19 @@ function bootPanel(storage) {
     return el;
   }
   const nodes={};
-  for(const id of ['allow','fixture','rows','header','panel','scenario','maxCycles','intervalMs','cycleDelayMs','timeoutMs','loadMs','status','storage-status','start','pause','resume','stop','clear','log','cycles','steps','clicks','new_count','already_saved','saved_count','edited_count','missing_count','events','elapsed_ms','step_avg_ms','step_max_ms','network-status'])nodes[id]=make();
+  for(const id of ['allow','fixture','rows','header','panel','scenario','maxCycles','intervalMs','cycleDelayMs','timeoutMs','loadMs','status','storage-status','start','pause','resume','stop','clear','log','cycles','steps','clicks','new_count','already_saved','saved_count','edited_count','missing_count','events','elapsed_ms','step_avg_ms','step_max_ms','network-status','outbox-pending','outbox-confirmed','outbox-legacy','outbox-batch','export-batch','receipt-file','transfer-status'])nodes[id]=make();
   for(const id of Monitor.IDS){const box=make('input');box.value=id;nodes.allow.append(box);}
   nodes.fixture.setAttribute('data-fixture-root','bot-monitor-v1');nodes.header.setAttribute('data-fixture-header','');nodes.panel.setAttribute('data-fixture-panel','');nodes.fixture.append(nodes.rows,nodes.header,nodes.panel);
   nodes.scenario.value='normal';
-  document.createElement=make;document.getElementById=id=>nodes[id];
+  const downloads=[];document.body=make('body');
+  document.createElement=tag=>{const el=make(tag);if(tag==='a'){el.click=()=>downloads.push({name:el.download,blob:window.downloadBlob});el.remove=()=>{};}return el;};
+  document.getElementById=id=>nodes[id];
   const html=fs.readFileSync(path.resolve(__dirname,'../fixtures/monitor.html'),'utf8');
   const inline=html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const window={localStorage:storage,confirm:()=>true,navigator:{onLine:true},listeners:{},addEventListener(k,fn){this.listeners[k]=fn;}};
+  const window={localStorage:storage,confirm:()=>true,navigator:{onLine:true},listeners:{},crypto:{randomUUID},Blob,
+    URL:{createObjectURL(blob){window.downloadBlob=blob;return 'blob:synthetic';},revokeObjectURL(){}},addEventListener(k,fn){this.listeners[k]=fn;}};
   const context={document,window,FixtureMonitor:Monitor,setTimeout,clearTimeout};
-  nodes.document=document;nodes.window=window;
+  nodes.document=document;nodes.window=window;nodes.downloads=downloads;
   vm.runInNewContext(inline,context);
   return nodes;
 }
@@ -314,4 +319,104 @@ test('panel write error requires reload and restores the committed subset',async
   assert.match(ui['storage-status'].textContent,/Обнови/);assert.equal(ui.saved_count.textContent,2);
   const reload=bootPanel(storage);assert.equal(reload.saved_count.textContent,2);assert.equal(reload.start.disabled,false);
   setupUI(reload,{ids:[A,B,C]});await reload.start.click();assert.equal(reload.saved_count.textContent,6);assert.equal(reload.new_count.textContent,4);
+});
+
+async function receiptFor(batch,status='verified'){
+  return {version:1,batch_id:batch.id,sha256:await Outbox.digest(batch.events),results:batch.events.map(e=>({source_id:e.source_id,message_id:e.message_id,status}))};
+}
+test('stage 7 scan saves immutable first versions and queue in the same local write',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const first=Monitor.createStore(storage).snapshot();
+  assert.equal(first.queued.length,4);assert.deepEqual(first.queued,first.saved);
+  await complete(run(fixture({updated:true}),storage,config({maxCycles:1})));
+  const after=Monitor.createStore(storage).snapshot();
+  assert.equal(after.queued.length,6);assert.deepEqual(after.queued.slice(0,4),first.queued);
+  assert.ok(after.saved.some(x=>x.text==='Правка'));assert.ok(!after.queued.some(x=>x.text==='Правка'));
+});
+test('v1 migration preserves older snapshots but does not invent their first versions or enqueue them',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const saved=Monitor.createStore(storage).snapshot().saved;
+  storage.setItem(Monitor.KEY,JSON.stringify({version:1,settings:config(),saved}));
+  const count=storage.writes(),migrated=Monitor.createStore(storage);
+  assert.equal(migrated.snapshot().legacy.length,4);assert.equal(migrated.snapshot().queued.length,0);assert.equal(storage.writes(),count);
+  await complete(run(fixture({updated:true}),storage,config({maxCycles:1})));
+  assert.equal(Monitor.createStore(storage).snapshot().queued.length,2);
+});
+test('active batch survives reload, repeats same ID and payload, and excludes later arrivals',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const store=Monitor.createStore(storage),batch=store.prepareBatch(randomUUID());
+  assert.equal(batch.events.length,4);
+  await complete(run(fixture({updated:true}),storage,config({maxCycles:1})));
+  const restored=Monitor.createStore(storage);
+  assert.deepEqual(restored.prepareBatch(randomUUID()),batch);assert.equal(restored.snapshot().queued.length,6);
+  const result=await restored.applyReceipt(await receiptFor(batch));assert.equal(result.ok,true);
+  assert.equal(restored.snapshot().confirmed.length,4);assert.equal(restored.snapshot().queued.length,2);
+  assert.equal(restored.prepareBatch(randomUUID()).events.length,2);
+});
+test('partial receipt keeps the whole batch and permits exact repeat',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const store=Monitor.createStore(storage),batch=store.prepareBatch(randomUUID()),receipt=await receiptFor(batch);
+  receipt.results[1].status='conflict';
+  const before=storage.writes();
+  assert.deepEqual(await store.applyReceipt(receipt),{ok:false,code:'partial_receipt',verified:3,total:4});
+  assert.equal(storage.writes(),before);assert.deepEqual(Monitor.createStore(storage).currentBatch(),batch);
+});
+test('invalid, duplicate, mismatched, and tampered receipts fail without deleting queue',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const store=Monitor.createStore(storage),batch=store.prepareBatch(randomUUID()),r=await receiptFor(batch);
+  for(const invalid of [{...r,batch_id:randomUUID()},{...r,sha256:'0'.repeat(64)},
+    {...r,results:r.results.slice(1)},{...r,results:[r.results[0],r.results[0],...r.results.slice(2)]},
+    {...r,results:[{...r.results[0],status:'inserted'},...r.results.slice(1)]}]){
+    await assert.rejects(store.applyReceipt(invalid),/invalid_receipt|receipt_digest_mismatch/);
+    assert.equal(store.snapshot().queued.length,4);
+  }
+  assert.equal(store.snapshot().confirmed.length,0);
+});
+test('storage failure when closing batch leaves it pending; reload and retry receipt',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const store=Monitor.createStore(storage),batch=store.prepareBatch(randomUUID()),receipt=await receiptFor(batch),write=storage.setItem;
+  storage.setItem=()=>{throw Error('quota');};
+  await assert.rejects(store.applyReceipt(receipt));
+  assert.equal(store.snapshot().queued.length,4);assert.equal(Monitor.createStore(storage).snapshot().confirmed.length,0);
+  storage.setItem=write;
+  const restored=Monitor.createStore(storage);assert.equal((await restored.applyReceipt(receipt)).ok,true);
+  assert.equal(restored.snapshot().queued.length,0);assert.equal(restored.snapshot().confirmed.length,4);
+  await assert.rejects(restored.applyReceipt(receipt),/no_active_batch/);
+});
+test('stale transfer reader cannot overwrite a later storage write',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const old=Monitor.createStore(storage),batch=old.prepareBatch(randomUUID()),fresh=Monitor.createStore(storage);
+  fresh.save(config(),fresh.snapshot().saved);
+  // Change settings, ensuring a distinct serialized state.
+  fresh.save(config({ids:[A]}),fresh.snapshot().saved);
+  await assert.rejects(old.applyReceipt(await receiptFor(batch)),/storage_conflict/);
+  assert.throws(()=>old.prepareBatch(randomUUID()),/storage_conflict/);
+  assert.equal(Monitor.createStore(storage).snapshot().queued.length,4);
+});
+test('corrupted outbox state is rejected without falling back to empty or dropping data',async()=>{
+  const storage=memory();await complete(run(fixture(),storage,config({maxCycles:1})));
+  const store=Monitor.createStore(storage),batch=store.prepareBatch(randomUUID()),state=JSON.parse(storage.getItem(Monitor.KEY));
+  for(const corrupt of [{...state,queued:[]},{...state,confirmed:[Outbox.key(batch.events[0])]},
+    {...state,active:{id:batch.id,keys:['unknown']}},{...state,legacy:['unknown']}]){
+    const raw=JSON.stringify(corrupt);storage.setItem(Monitor.KEY,raw);
+    assert.throws(()=>Monitor.createStore(storage),/invalid_state/);assert.equal(storage.getItem(Monitor.KEY),raw);
+  }
+});
+test('inline transfer UI exports only on click, restores active batch and applies receipt',async()=>{
+  const storage=memory(),ui=bootPanel(storage);
+  assert.equal(ui['export-batch'].disabled,true);
+  setupUI(ui,{ids:[A]});await ui.start.click();
+  assert.equal(ui['outbox-pending'].textContent,2);assert.equal(ui.downloads.length,0);
+  ui['export-batch'].click();const batch=Monitor.createStore(storage).currentBatch();
+  assert.equal(ui.downloads.length,1);assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()),batch.events);
+  assert.equal(ui.downloads[0].name,'bot-batch-'+batch.id+'.json');
+  const reload=bootPanel(storage);assert.equal(reload.downloads.length,0);
+  reload['export-batch'].click();assert.equal(reload.downloads[0].name,ui.downloads[0].name);
+  const r=await receiptFor(batch);r.results[0].status='missing';
+  const file=r=>({size:JSON.stringify(r).length,text:async()=>JSON.stringify(r)});
+  reload['receipt-file'].files=[file(r)];await reload['receipt-file'].listeners.change();
+  assert.equal(reload['outbox-pending'].textContent,2);assert.match(reload['transfer-status'].textContent,/Частичная квитанция/);
+  reload['receipt-file'].files=[file(await receiptFor(batch))];await reload['receipt-file'].listeners.change();
+  assert.equal(reload['outbox-pending'].textContent,0);assert.equal(reload['outbox-confirmed'].textContent,2);
+  assert.equal(reload['export-batch'].disabled,true);
 });
