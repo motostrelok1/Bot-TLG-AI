@@ -220,6 +220,7 @@ test('background pause is latched until a manual resume; no auto restart or hidd
   ui.document.visibilityState='hidden';ui.document.listeners.visibilitychange();
   assert.equal(ui.resume.disabled,true);ui.resume.click();
   await new Promise(r=>setTimeout(r,350));
+  assert.match(ui['storage-status'].textContent,/Хранилище: 2 тестовых сообщений/);
   assert.equal(ui.steps.textContent,1);assert.equal(ui.clicks.textContent,'0');
   ui.document.visibilityState='visible';ui.document.listeners.visibilitychange();
   await new Promise(r=>setTimeout(r,150));assert.equal(ui.steps.textContent,1);
