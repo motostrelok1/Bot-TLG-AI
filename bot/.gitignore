@@ -12,3 +12,7 @@ receipt-*.json
 stage7-workspace.json
 synthetic-stage7.sqlite*
 import.lock
+# Stage 8 loopback fixture bridge (workspace stays outside repository).
+stage8-workspace.json
+stage8-workspace.json.tmp
+stage8.lock
