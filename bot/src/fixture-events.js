@@ -4,7 +4,7 @@
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   else if (typeof window !== 'undefined' && window.location.protocol === 'file:' &&
-      window.location.pathname.endsWith('/fixtures/messages.html')) window.FixtureEvents = api;
+      /\/fixtures\/(messages|monitor)\.html$/.test(window.location.pathname)) window.FixtureEvents = api;
 })(function () {
   'use strict';
   const IDS = Object.freeze(['fixture-webk-1','fixture-webk-2','fixture-webk-3']);
@@ -22,9 +22,25 @@
   }
   const keyOf = (source,id) => JSON.stringify([source,id]);
   const signature = row => JSON.stringify([row.published_at,row.text]);
-  function create(allowed, {now=()=>new Date().toISOString()}={}) {
+  // Restore only validated synthetic records; no source settings or sessions in this list.
+  function validateSaved(records) {
+    if (!Array.isArray(records) || records.length>600) throw new Error('invalid_saved_state');
+    const keys=new Set();
+    return records.map(record=>{
+      if (!record || !validId(record.source_id) || !messageId(record.message_id) ||
+          utc(record.published_at)!==record.published_at || !record.published_at ||
+          utc(record.received_at)!==record.received_at || !record.received_at ||
+          typeof record.text!=='string' || !record.text.trim() || record.text!==record.text.trim() || record.text.length>10000 ||
+          ['author_id','author_name','username','message_url'].some(k=>record[k]!==null)) throw new Error('invalid_saved_state');
+      const key=keyOf(record.source_id,record.message_id);
+      if(keys.has(key)) throw new Error('invalid_saved_state');
+      keys.add(key);
+      return Object.freeze({source_id:record.source_id,message_id:record.message_id,published_at:record.published_at,received_at:record.received_at,text:record.text,author_id:null,author_name:null,username:null,message_url:null});
+    });
+  }
+  function create(allowed, {now=()=>new Date().toISOString(),initialSaved=[],persist=null}={}) {
     if (!Array.isArray(allowed) || allowed.length>3 || new Set(allowed).size!==allowed.length || !allowed.every(validId)) throw new Error('invalid_allowlist');
-    const approved=new Set(allowed), saved=new Map();
+    const approved=new Set(allowed), saved=new Map(validateSaved(initialSaved).map(event=>[keyOf(event.source_id,event.message_id),event]));
     let pending=null, sequence=0;
     const state=()=>({saved_count:saved.size,pending_id:pending?.id ?? null});
     function scan(source, snapshot) {
@@ -73,6 +89,11 @@
       scan,state,
       acknowledge(id) {
         if (!pending || id!==pending.id) return result(false,'no_matching_batch');
+        if(persist) {
+          const next=new Map(saved);
+          for(const [key,event] of pending.updates) next.set(key,event);
+          try {persist(validateSaved(Array.from(next.values())));} catch {return result(false,'storage_failed');}
+        }
         for(const [key,event] of pending.updates) saved.set(key,event);
         pending=null;return result(true,'saved',state());
       },
@@ -84,7 +105,7 @@
   }
   function readFixture(root, source) {
     const loc=root?.ownerDocument?.location;
-    if(!root?.isConnected || loc?.protocol!=='file:' || !loc.pathname.endsWith('/fixtures/messages.html') || root.getAttribute('data-fixture-root')!=='bot-messages-v1') return result(false,'fixture_only');
+    if(!root?.isConnected || loc?.protocol!=='file:' || !((loc.pathname.endsWith('/fixtures/messages.html') && root.getAttribute('data-fixture-root')==='bot-messages-v1') || (loc.pathname.endsWith('/fixtures/monitor.html') && root.getAttribute('data-fixture-root')==='bot-monitor-v1'))) return result(false,'fixture_only');
     if(!validId(source)) return result(false,'invalid_source');
     const headers=root.querySelectorAll('[data-fixture-header]'), panels=root.querySelectorAll('[data-fixture-panel]');
     if(headers.length!==1 || panels.length!==1) return result(false,'ambiguous_structure');
@@ -102,5 +123,5 @@
     }
     return result(true,'snapshot',{rows});
   }
-  return Object.freeze({create,readFixture,utc,IDS});
+  return Object.freeze({create,readFixture,utc,validateSaved,IDS});
 });
