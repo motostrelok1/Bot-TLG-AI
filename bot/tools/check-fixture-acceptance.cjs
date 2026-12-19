@@ -3,6 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http'),assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const {startBridge,ORIGIN,PORT,MAX_BODY}=require('./fixture-bridge.cjs');
+const {report}=require('./report-stage8-workspace.cjs');
 const Monitor=require('../src/fixture-monitor.js'),Outbox=require('../src/fixture-outbox.js'),Transfer=require('../src/fixture-auto-transfer.js');
 const {bootPanel,setupUI,memory,until}=require('../tests/helpers/auto-panel-dom.cjs');
 if(process.argv.length!==3){console.error('Usage: node bot/tools/check-fixture-acceptance.cjs <mvp-dir>');process.exit(2);}
@@ -90,7 +91,10 @@ async function main(){
   await scan({cycles:20,scenario:'stream'});assert.equal(ui.new_count.textContent,0);assert.equal(ui.steps.textContent,60);
   assert.equal(posts.length,sent);await confirmed(63);exactRows(exactFirst);ui['send-stop'].click();
   metrics.volume={cycles:20,channels:3,steps:60,unique:63,jobs:63,confirmed:63,pending:0,active:0,new_on_repeat:0,posts:sent,elapsed_ms:duration,repeat_ms:Math.round(performance.now()-repStart)};
-  check('A8-14','20×3 panel scan, auto POST and exact SQLite; repeat creates no POST/jobs',metrics.volume);
+  assert.throws(()=>report(dir,63),/workspace_locked/);
+  await close();
+  const checked=report(dir,63);assert.equal(checked.status,'PASS');assert.equal(checked.filter_jobs,63);assert.equal(checked.missing_or_multiple_jobs,0);assert.equal(report(dir,62).status,'FAIL');
+  check('A8-14','20×3 panel scan, auto POST and exact SQLite; repeat creates no POST/jobs; stopped workspace report verified',metrics.volume);
 
   await fresh('lifecycle');
   await scan({ids:[Monitor.IDS[0]],cycles:1,scenario:'normal'});await connect();hold=true;send();
@@ -132,7 +136,8 @@ async function main(){
   assert.deepEqual(batch(),old);assert.equal(snapshot().confirmed.length,0);assert.equal(snapshot().queued.length,2);
   const n=posts.length;await wait(1200);assert.equal(posts.length,n);
   const damaged=dbRows();assert.equal(damaged.events.length,2);assert.equal(damaged.jobs,1);assert.equal(damaged.missing,1);assert.equal(damaged.blocked,1);
-  check('A8-08','real retry after artificial missing/blocked filter jobs; HTTP 422 and whole package retained',{missing:1,blocked:1,confirmed:0,pending:2});
+  await close();const damageReport=report(dir,2);assert.equal(damageReport.status,'FAIL');assert.equal(damageReport.missing_or_multiple_jobs,1);assert.equal(damageReport.blocked_jobs,1);
+  check('A8-08','real retry after artificial missing/blocked filter jobs; HTTP 422 and whole package retained; stopped workspace report fails',{missing:1,blocked:1,confirmed:0,pending:2});
 
   await fresh('offline-budget');disposeUI();
   const localStore=Monitor.createStore(storage,{auto:true});localStore.save(settings,[event('001'),event('002')]);
