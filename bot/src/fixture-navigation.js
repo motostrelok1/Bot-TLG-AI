@@ -1,10 +1,10 @@
-/* Stage 2 — local, synthetic navigation only. No Telegram selectors or network. */
+/* Stages 2–3 — local, synthetic navigation only. No Telegram selectors or network. */
 (function (factory) {
   'use strict';
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   else if (typeof window !== 'undefined' && window.location.protocol === 'file:' &&
-           window.location.pathname.endsWith('/fixtures/navigation.html')) {
+           /\/fixtures\/(navigation|cycle)\.html$/.test(window.location.pathname)) {
     window.FixtureNavigation = api;
   }
 })(function () {
@@ -23,11 +23,22 @@
   function isFixture(root) {
     const location = root?.ownerDocument?.location;
     return Boolean(root?.isConnected && location?.protocol === 'file:' &&
-      location.pathname.endsWith('/fixtures/navigation.html') &&
+      /\/fixtures\/(navigation|cycle)\.html$/.test(location.pathname) &&
       root.getAttribute('data-fixture-root') === 'bot-navigation-v1');
   }
 
-  function create(root) {
+  function wait(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(new Error('aborted')); return; }
+      let timer;
+      const abort = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(new Error('aborted')); };
+      timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, ms);
+      signal?.addEventListener('abort', abort, {once:true});
+      if (signal?.aborted) abort();
+    });
+  }
+
+  function create(root, {now = () => performance.now(), sleep = wait} = {}) {
     if (!isFixture(root)) throw new Error('fixture_only');
     let approved = new Set();
     let halted = false;
@@ -56,13 +67,42 @@
       const panels = nodes(SELECTOR.panel);
       if (headers.length !== 1 || panels.length !== 1) return result(false, 'view_ambiguous');
       if (idOf(headers[0]) !== activeId || idOf(panels[0]) !== activeId) return result(false, 'identity_mismatch');
-      if (panels[0].getAttribute('data-fixture-ready') !== 'true') return result(false, 'view_not_ready');
+      if (panels[0].getAttribute('data-fixture-ready') !== 'true') return result(false, 'view_not_ready', { activeId });
       return result(true, 'verified', { activeId });
     }
 
     function stop(code, extra = {}) {
       halted = true;
       return result(false, code, { ...extra, halted: true });
+    }
+
+    function prepare(targetId) {
+      const before = verify();
+      if (!before.ok) return stop('precheck_failed', { reason: before.code });
+      const matches = nodes(SELECTOR.rows).filter(row => idOf(row) === targetId);
+      if (matches.length === 0) return stop('target_missing');
+      if (matches.length !== 1) return stop('target_ambiguous');
+      const target = matches[0];
+      if (kindOf(target) !== 'channel') return stop('target_not_channel');
+      if (target.tagName !== 'BUTTON' || target.disabled || target.getAttribute('aria-disabled') === 'true') {
+        return stop('target_not_clickable');
+      }
+      if (before.activeId === targetId) return result(true, 'already_active', { activeId: targetId, clicked: false });
+      return { ok: true, code: 'prepared', target };
+    }
+
+    function checkTarget(targetId, allowPending = false) {
+      if (!isFixture(root)) return stop('fixture_only', { clicked: true });
+      const after = verify();
+      if (after.ok) {
+        if (after.activeId !== targetId) return stop('wrong_destination', { clicked: true });
+        return result(true, 'switched', { activeId: targetId, clicked: true });
+      }
+      if (after.code === 'view_not_ready' && allowPending) {
+        if (after.activeId !== targetId) return stop('wrong_destination', { clicked: true });
+        return result(false, 'pending', { clicked: true });
+      }
+      return stop('postcheck_failed', { reason: after.code, clicked: true });
     }
 
     return Object.freeze({
@@ -87,28 +127,49 @@
         if (!validId(targetId) || !approved.has(targetId)) return stop('not_allowed');
         busy = true;
         try {
-          const before = verify();
-          if (!before.ok) return stop('precheck_failed', { reason: before.code });
-          const matches = nodes(SELECTOR.rows).filter(row => idOf(row) === targetId);
-          if (matches.length === 0) return stop('target_missing');
-          if (matches.length !== 1) return stop('target_ambiguous');
-          const target = matches[0];
-          if (kindOf(target) !== 'channel') return stop('target_not_channel');
-          if (target.tagName !== 'BUTTON' || target.disabled || target.getAttribute('aria-disabled') === 'true') {
-            return stop('target_not_clickable');
-          }
-          if (before.activeId === targetId) return result(true, 'already_active', { activeId: targetId, clicked: false });
-
-          // One explicit step only. The fixture click handler renders synchronously.
-          // Never retry automatically; the timed/async cycle belongs to stage 3.
-          target.click();
-          if (!isFixture(root)) return stop('fixture_only');
-          const after = verify();
-          if (!after.ok) return stop('postcheck_failed', { reason: after.code, clicked: true });
-          if (after.activeId !== targetId) return stop('wrong_destination', { clicked: true });
-          return result(true, 'switched', { activeId: targetId, clicked: true });
+          const prepared = prepare(targetId);
+          if (prepared.code !== 'prepared') return prepared;
+          // Stage 2: synchronous fixture step, never automatically retry.
+          prepared.target.click();
+          return checkTarget(targetId);
         } catch {
           return stop('dom_error');
+        } finally {
+          busy = false;
+        }
+      },
+      async moveAsync(targetId, { timeoutMs = 3000, pollMs = 50, signal } = {}) {
+        if (halted) return result(false, 'stopped', { halted: true });
+        if (busy) return result(false, 'busy');
+        if (!isFixture(root)) return stop('fixture_only');
+        // Asynchronous navigation is restricted to the separate stage 3 fixture.
+        if (!root.ownerDocument.location.pathname.endsWith('/fixtures/cycle.html')) return stop('fixture_only');
+        if (!validId(targetId) || !approved.has(targetId)) return stop('not_allowed');
+        if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000 ||
+            !Number.isInteger(pollMs) || pollMs < 1 || pollMs > timeoutMs) return stop('invalid_timing');
+        if (signal?.aborted) return stop('aborted', { clicked: false });
+        busy = true;
+        let clicked = false;
+        try {
+          const prepared = prepare(targetId);
+          if (prepared.code !== 'prepared') return prepared;
+          if (signal?.aborted) return stop('aborted', { clicked: false });
+          const deadline = now() + timeoutMs;
+          // No second click while the target is loading.
+          clicked = true;
+          prepared.target.click();
+          while (true) {
+            if (signal?.aborted) return stop('aborted', { clicked });
+            if (now() >= deadline) return stop('load_timeout', { clicked });
+            const checked = checkTarget(targetId, true);
+            if (checked.code !== 'pending') return checked;
+            const remaining = deadline - now();
+            if (remaining <= 0) return stop('load_timeout', { clicked });
+            await sleep(Math.min(pollMs, remaining), signal);
+          }
+        } catch {
+          if (signal?.aborted) return stop('aborted', { clicked });
+          return stop('dom_error', { clicked });
         } finally {
           busy = false;
         }
