@@ -3,8 +3,8 @@
   'use strict';
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else if (typeof window !== 'undefined' && window.location.protocol === 'file:' &&
-           /\/fixtures\/(cycle|monitor)\.html$/.test(window.location.pathname)) window.FixtureCycle = api;
+  else if (typeof window !== 'undefined' && ((window.location.protocol === 'file:' &&
+           /\/fixtures\/(cycle|monitor)\.html$/.test(window.location.pathname))||(window.location.origin==='http://127.0.0.1:8765'&&window.location.pathname==='/fixtures/monitor-auto.html'))) window.FixtureCycle = api;
 })(function () {
   'use strict';
   const IDS = Object.freeze(['fixture-1', 'fixture-2', 'fixture-3']);

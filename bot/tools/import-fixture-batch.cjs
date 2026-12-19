@@ -1,7 +1,7 @@
 /* Stage 7 offline import: only the pinned MVP stage 1, isolated synthetic workspace. */
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {createHash}=require('node:crypto'),{spawnSync}=require('node:child_process');
+const {createHash}=require('node:crypto'),{execFile}=require('node:child_process');
 const {DatabaseSync}=require('node:sqlite');
 const Outbox=require('../src/fixture-outbox.js');
 const Events=require('../src/fixture-events.js');
@@ -46,21 +46,34 @@ function openWorkspace(dir,mvp){
   // Exclusive for cooperative invocations. Crash leaves a lock: manual inspection required.
   try{fs.writeFileSync(lock,'synthetic import in progress\n',{flag:'wx',mode:0o600});}catch{fail('workspace_locked');}
   try{
-    for(const name of fs.readdirSync(real)){
-      if(!['stage7-workspace.json','import.lock','synthetic-stage7.sqlite','synthetic-stage7.sqlite-wal','synthetic-stage7.sqlite-shm'].includes(name)&&!receiptPattern.test(name))fail('unexpected_workspace_file');
-      regular(path.join(real,name));
-    }
-    const dbPath=path.join(real,'synthetic-stage7.sqlite');
-    if(fs.existsSync(dbPath)){
-      const db=new DatabaseSync(dbPath,{readOnly:true});
-      try{
-        if(db.prepare('PRAGMA user_version').get().user_version!==1||
-          db.prepare('SELECT id,kind,chat_id FROM sources').all().some(r=>!Events.IDS.includes(r.id)||r.kind!=='fixture'||r.chat_id!==null))fail('unexpected_database');
-      }finally{db.close();}
-    }
+    const dbPath=inspectWorkspace(real,{allowLock:true});
     return {dir:real,dbPath,close:()=>fs.unlinkSync(lock)};
   }catch(e){fs.unlinkSync(lock);throw e;}
 }
+// Shared read-only validation for stage 8. Opening the stage 7 workspace
+// remains the only way to acquire an import lock or create its marker.
+function inspectWorkspace(real,{allowLock=false}={}){
+  if(!fs.lstatSync(real).isDirectory()||fs.realpathSync(real)!==real)fail('unsafe_workspace');
+  const marker=path.join(real,'stage7-workspace.json');
+  regular(marker);
+  const m=JSON.parse(fs.readFileSync(marker,'utf8'));
+  if(m.version!==1||m.kind!=='synthetic-stage7'||m.mvp_commit!==MVP_COMMIT||m.workspace!==real)fail('invalid_workspace');
+  for(const name of fs.readdirSync(real)){
+    if(name==='import.lock'&&!allowLock)fail('workspace_locked');
+    if(!['stage7-workspace.json','import.lock','synthetic-stage7.sqlite','synthetic-stage7.sqlite-wal','synthetic-stage7.sqlite-shm'].includes(name)&&!receiptPattern.test(name))fail('unexpected_workspace_file');
+    regular(path.join(real,name));
+  }
+  const dbPath=path.join(real,'synthetic-stage7.sqlite');
+  if(fs.existsSync(dbPath)){
+    const db=new DatabaseSync(dbPath,{readOnly:true});
+    try{
+      if(db.prepare('PRAGMA user_version').get().user_version!==1||
+        db.prepare('SELECT id,kind,chat_id FROM sources').all().some(r=>!Events.IDS.includes(r.id)||r.kind!=='fixture'||r.chat_id!==null))fail('unexpected_database');
+    }finally{db.close();}
+  }else if(fs.readdirSync(real).some(n=>n.startsWith('synthetic-stage7.sqlite-')||receiptPattern.test(n)))fail('unexpected_database');
+  return dbPath;
+}
+
 function verifyRows(dbPath,events,ingestCounts){
   const rejected=['blocked_permission','paused','invalid','ignored'].some(k=>ingestCounts[k]!==0);
   const db=new DatabaseSync(dbPath,{readOnly:true});
@@ -102,10 +115,14 @@ async function importBatch(mvpDir,filename,workspaceDir){
     const cp=path.join(temp,'config.json'),fp=path.join(temp,'events.json');
     json(cp,config);json(fp,events);
     const env=Object.fromEntries(['PATH','Path','SystemRoot','WINDIR','TEMP','TMP'].filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]]));
-    const proc=spawnSync(process.execPath,[path.join(mvp,'src/main.ts'),'--config',cp,'--fixture',fp,'--db',workspace.dbPath],
-      {cwd:temp,env,encoding:'utf8',timeout:30000});
-    if(proc.status!==0)fail('mvp_import_unconfirmed');
-    const result=JSON.parse(proc.stdout.trim()),counts=result.counts;
+    // Async child preserves the existing CLI contract while allowing the local
+    // bridge to reject concurrent HTTP requests during the real import.
+    const stdout=await new Promise((resolve,reject)=>{
+      execFile(process.execPath,[path.join(mvp,'src/main.ts'),'--config',cp,'--fixture',fp,'--db',workspace.dbPath],
+        {cwd:temp,env,encoding:'utf8',timeout:30000,killSignal:'SIGKILL',maxBuffer:1000000,windowsHide:true},
+        (error,out)=>error?reject(Error('mvp_import_unconfirmed')):resolve(out));
+    });
+    const result=JSON.parse(stdout.trim()),counts=result.counts;
     const fields=['inserted','duplicate','blocked_permission','paused','invalid','ignored'];
     if(result.mode!=='fixture'||!counts||!fields.every(k=>Number.isSafeInteger(counts[k])&&counts[k]>=0)||
       fields.reduce((total,k)=>total+counts[k],0)!==events.length)fail('invalid_mvp_result');
@@ -130,4 +147,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={importBatch};
+module.exports={importBatch,verifyMvp,openWorkspace,inspectWorkspace,MVP_COMMIT};
