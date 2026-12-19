@@ -1,4 +1,4 @@
-/* Stage 8.2: loopback-only synthetic HTTP bridge. No Telegram or external services. */
+/* Stage 8.2–8.3: loopback-only synthetic HTTP bridge. No Telegram or external services. */
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http');
 const {randomUUID,randomBytes,timingSafeEqual}=require('node:crypto');
@@ -8,7 +8,13 @@ const {importBatch,verifyMvp,openWorkspace,inspectWorkspace,MVP_COMMIT}=require(
 
 const HOST='127.0.0.1',PORT=8765,ORIGIN='http://'+HOST+':'+PORT;
 const MAX_BODY=4000000,MAX_BATCHES=600,READ_MS=10000;
-const MARKER='stage8-workspace.json',LOCK='stage8.lock',IMPORT='import',TEMP=MARKER+'.tmp';
+const MARKER='stage8-workspace.json',LOCK='stage8.lock',IMPORT='import',RECEIPTS='receipts',TEMP=MARKER+'.tmp';
+const RECEIPT_NAME=/^stage8-receipt-([0-9a-f-]{36})\.json$/;
+const STATIC=new Map([
+  ['/fixtures/monitor-auto.html','text/html; charset=utf-8'],
+  ['/fixtures/monitor-auto.css','text/css; charset=utf-8'],
+  ...['fixture-navigation','fixture-cycle','fixture-events','fixture-outbox','fixture-monitor','fixture-auto-transfer','fixture-auto-ui'].map(n=>['/src/'+n+'.js','text/javascript; charset=utf-8'])
+]);
 const exact=(o,keys)=>o!==null&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const uuid=Outbox.batchId;
@@ -44,14 +50,14 @@ function validState(s,dir){
 }
 function safeMvp(mvp){try{verifyMvp(mvp);}catch{fail(503,'mvp_version_mismatch');}}
 function loadState(marker,dir){try{return validState(strictJson(readOwn(marker,200000)),dir);}catch{fail(503,'invalid_workspace');}}
-function openBridgeWorkspace(mvpDir,workspaceDir){
+function openBridgeWorkspace(mvpDir,workspaceDir,{allowCreate=true}={}){
   const mvp=fs.realpathSync(mvpDir);
   safeMvp(mvp);
   const requested=path.resolve(workspaceDir),parent=fs.realpathSync(path.dirname(requested));
   const dir=path.join(parent,path.basename(requested));
   for(const root of [path.dirname(mvp),fs.realpathSync(path.resolve(__dirname,'../..'))])
     if(within(root,dir))fail(503,'workspace_inside_repo');
-  if(!exists(dir))fs.mkdirSync(dir,{mode:0o700});
+  if(!exists(dir)){if(!allowCreate)fail(503,'workspace_not_initialized');fs.mkdirSync(dir,{mode:0o700});}
   if(!fs.lstatSync(dir).isDirectory()||fs.realpathSync(dir)!==dir)fail(503,'unsafe_workspace');
   const lock=path.join(dir,LOCK),marker=path.join(dir,MARKER),importDir=path.join(dir,IMPORT);
   try{fs.writeFileSync(lock,JSON.stringify({pid:process.pid,kind:'synthetic-stage8'}),{flag:'wx',mode:0o600});}
@@ -61,7 +67,12 @@ function openBridgeWorkspace(mvpDir,workspaceDir){
   function inspect(){
     if(closed)fail(503,'workspace_closed');
     if(!fs.lstatSync(dir).isDirectory()||fs.realpathSync(dir)!==dir)fail(503,'unsafe_workspace');
-    if(fs.readdirSync(dir).some(n=>![LOCK,MARKER,IMPORT].includes(n)))fail(503,'unexpected_workspace_file');
+    if(fs.readdirSync(dir).some(n=>![LOCK,MARKER,IMPORT,RECEIPTS].includes(n)))fail(503,'unexpected_workspace_file');
+    const receipts=path.join(dir,RECEIPTS);
+    if(exists(receipts)){
+      if(!fs.lstatSync(receipts).isDirectory()||fs.realpathSync(receipts)!==receipts)fail(503,'unsafe_workspace');
+      for(const name of fs.readdirSync(receipts)){const match=RECEIPT_NAME.exec(name);if(!match||!uuid(match[1]))fail(503,'unexpected_workspace_file');ownFile(path.join(receipts,name));}
+    }
     ownFile(lock);
     const persisted=loadState(marker,dir);
     if(JSON.stringify(persisted)!==JSON.stringify(state))fail(503,'workspace_changed');
@@ -115,13 +126,14 @@ function openBridgeWorkspace(mvpDir,workspaceDir){
   }
   try{
     if(!exists(marker)){
+      if(!allowCreate)fail(503,'workspace_not_initialized');
       if(fs.readdirSync(dir).some(n=>n!==LOCK))fail(503,'workspace_not_empty');
       const w=openWorkspace(importDir,mvp);w.close();
       save({version:1,kind:'synthetic-stage8',workspace:dir,workspace_id:randomUUID(),mvp_commit:MVP_COMMIT,
         database:'new',db_identity:null,batches:[]});
     }else state=loadState(marker,dir);
     inspect();
-    return Object.freeze({id:state.workspace_id,inspect,accept,close});
+    return Object.freeze({id:state.workspace_id,dir,inspect,accept,close});
   }catch(e){close();throw e;}
 }
 
@@ -187,6 +199,38 @@ function send(res,status,obj){
     'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'",'Connection':'close'});
   res.end(body);
 }
+// Offline mode uses the same exclusive workspace lock, UUID/hash registry and
+// actual SQLite verification. It cannot run against a live bridge or initialize
+// a different, empty workspace.
+async function offlineImport(mvpDir,workspaceDir,batchFile){
+  const match=/^bot-batch-([0-9a-f-]{36})(?: \([1-9][0-9]*\))?\.json$/.exec(path.basename(batchFile));
+  if(!match||!uuid(match[1]))fail(400,'invalid_batch_filename');
+  if(ownFile(batchFile).size>MAX_BODY)fail(413,'body_too_large');
+  let events;
+  try{events=Outbox.validateEvents(strictJson(fs.readFileSync(batchFile)));}catch{fail(400,'invalid_batch');}
+  const sha256=await Outbox.digest(events);
+  const workspace=openBridgeWorkspace(mvpDir,workspaceDir,{allowCreate:false});
+  try{
+    const answer=await workspace.accept({batch_id:match[1],sha256,events});
+    const dir=path.join(workspace.dir,RECEIPTS);
+    if(!exists(dir))fs.mkdirSync(dir,{mode:0o700});
+    const name='stage8-receipt-'+match[1]+'.json',out=path.join(dir,name),tmp=out+'.tmp';
+    const fd=fs.openSync(tmp,'wx',0o600);
+    try{fs.writeFileSync(fd,JSON.stringify(answer,null,2),'utf8');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    if(exists(out))ownFile(out);
+    fs.renameSync(tmp,out);syncDir(dir);syncDir(workspace.dir);
+    return {status:answer.status,verified:answer.receipt.results.filter(r=>r.status==='verified').length,
+      total:events.length,file:RECEIPTS+'/'+name,workspace_id:workspace.id};
+  }finally{workspace.close();}
+}
+function sendStatic(res,url){
+  const type=STATIC.get(url);
+  const file=path.join(__dirname,'..',url.slice(1));
+  const body=readOwn(file,1000000);
+  res.writeHead(200,{'Content-Type':type,'Content-Length':body.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+    'X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cross-Origin-Resource-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",'Connection':'close'});
+  res.end(body);
+}
 async function startBridge(mvpDir,workspaceDir){
   const workspace=openBridgeWorkspace(mvpDir,workspaceDir);
   const token=randomBytes(32);
@@ -201,6 +245,11 @@ async function startBridge(mvpDir,workspaceDir){
     let reserved=false;
     try{
       checkLocal(req);
+      if(STATIC.has(req.url)){
+        if(req.method!=='GET')fail(405,'method_not_allowed');
+        if(header(req,'transfer-encoding')||(header(req,'content-length')||'0')!=='0')fail(400,'unexpected_body');
+        if(draining)fail(503,'shutting_down');sendStatic(res,req.url);return;
+      }
       if(req.url!=='/api/v1/health'&&req.url!=='/api/v1/batches')fail(404,'not_found');
       const health=req.url==='/api/v1/health';
       if(req.method!==(health?'GET':'POST'))fail(405,'method_not_allowed');
@@ -244,14 +293,15 @@ async function startBridge(mvpDir,workspaceDir){
   return Object.freeze({token:token.toString('hex'),workspace_id:workspace.id,close});
 }
 if(require.main===module){
-  if(process.argv.length!==4){console.error('Usage: node bot/tools/fixture-bridge.cjs <mvp-dir> <new-or-owned-stage8-dir>');process.exitCode=2;}
+  if(process.argv[2]==='import'&&process.argv.length===6)offlineImport(...process.argv.slice(3)).then(r=>{console.log(JSON.stringify(r));if(r.status!=='verified')process.exitCode=1;}).catch(e=>{console.error(JSON.stringify({status:'error',code:e instanceof BridgeError?e.code:'bridge_unavailable'}));process.exitCode=1;});
+  else if(process.argv[2]==='import'||process.argv.length!==4){console.error('Usage: node bot/tools/fixture-bridge.cjs <mvp-dir> <new-or-owned-stage8-dir> | import <mvp-dir> <owned-stage8-dir> <bot-batch-UUID.json>');process.exitCode=2;}
   else startBridge(...process.argv.slice(2)).then(bridge=>{
     // The only intentional token output: local startup console, never an HTTP
     // response or persisted file. Do not redirect/share this console.
-    console.log('Local synthetic bridge: '+ORIGIN+'\nWorkspace: '+bridge.workspace_id+'\nLocal session token (keep private): '+bridge.token);
+    console.log('Local synthetic bridge: '+ORIGIN+'/fixtures/monitor-auto.html'+'\nWorkspace: '+bridge.workspace_id+'\nLocal session token (keep private): '+bridge.token);
     let stopping=false;
     const stop=()=>{if(stopping)return;stopping=true;bridge.close().catch(()=>{console.error('bridge_shutdown_failed');process.exitCode=1;});};
     process.on('SIGINT',stop);process.on('SIGTERM',stop);
   }).catch(e=>{console.error(JSON.stringify({status:'error',code:e instanceof BridgeError?e.code:'bridge_unavailable'}));process.exitCode=1;});
 }
-module.exports={startBridge,ORIGIN,PORT,MAX_BODY,MAX_BATCHES};
+module.exports={startBridge,offlineImport,ORIGIN,PORT,MAX_BODY,MAX_BATCHES};

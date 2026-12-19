@@ -16,3 +16,6 @@ import.lock
 stage8-workspace.json
 stage8-workspace.json.tmp
 stage8.lock
+# Stage 8 manual receipt wrapper, generated only in owned workspace.
+stage8-receipt-*.json
+stage8-receipt-*.json.tmp

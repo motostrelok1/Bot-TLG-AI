@@ -2,11 +2,12 @@
 (function(factory){
   'use strict';
   if(typeof module==='object'&&module.exports) module.exports=factory(require('./fixture-navigation.js'),require('./fixture-cycle.js'),require('./fixture-events.js'),require('./fixture-outbox.js'));
-  else if(typeof window!=='undefined'&&window.location.protocol==='file:'&&window.location.pathname.endsWith('/fixtures/monitor.html'))
+  else if(typeof window!=='undefined'&&((window.location.protocol==='file:'&&window.location.pathname.endsWith('/fixtures/monitor.html'))||(window.location.origin==='http://127.0.0.1:8765'&&window.location.pathname==='/fixtures/monitor-auto.html')))
     window.FixtureMonitor=factory(window.FixtureNavigation,window.FixtureCycle,window.FixtureEvents,window.FixtureOutbox);
 })(function(Navigation,Cycle,Events,Outbox){
   'use strict';
   const KEY='bot-tlg-ai:synthetic-monitor:v1';
+  const AUTO_KEY='bot-tlg-ai:synthetic-monitor-auto:v1';
   const IDS=Navigation.IDS;
   const source=Object.freeze(Object.fromEntries(IDS.map((id,i)=>[id,Events.IDS[i]])));
   const defaults=()=>({ids:[],maxCycles:2,intervalMs:3000,cycleDelayMs:5000,timeoutMs:3000,loadMs:500});
@@ -19,8 +20,9 @@
       !bounded(x.timeoutMs,100,30000)||!bounded(x.loadMs,0,30000)) throw new Error('invalid_settings');
     return {ids:[...x.ids],maxCycles:x.maxCycles,intervalMs:x.intervalMs,cycleDelayMs:x.cycleDelayMs,timeoutMs:x.timeoutMs,loadMs:x.loadMs};
   }
-  function validated(x){
-    if(!x||![1,2].includes(x.version))throw new Error('invalid_state');
+  function validated(x,auto=false){
+    if(!x||(auto?x.version!==3:![1,2].includes(x.version)))throw new Error('invalid_state');
+    if(auto&&(!Object.hasOwn(x,'workspace_id')||(x.workspace_id!==null&&!Outbox.batchId(x.workspace_id))||!bounded(x.interval,1,60)))throw Error('invalid_state');
     const saved=Events.validateSaved(x.saved),settings=validateSettings(x.settings,{allowEmpty:true});
     const savedKeys=new Set(saved.map(Outbox.key));
     if(x.version===1)return {version:2,settings,saved,queued:[],confirmed:[],legacy:[...savedKeys],active:null};
@@ -37,27 +39,29 @@
         new Set(a.keys).size!==a.keys.length||!a.keys.every(k=>queueKeys.has(k)))throw Error('invalid_state');
       active={id:a.id,keys:[...a.keys]};
     }
-    return {version:2,settings,saved,queued,confirmed:[...x.confirmed],legacy:[...x.legacy],active};
+    if(auto&&(x.legacy.length||(x.workspace_id===null&&x.confirmed.length)))throw Error('invalid_state');
+    return {version:auto?3:2,settings,saved,queued,confirmed:[...x.confirmed],legacy:[...x.legacy],active,...(auto?{workspace_id:x.workspace_id,interval:x.interval}:{})};
   }
-  function createStore(storage){
+  function createStore(storage,{auto=false}={}){
+    const key=auto?AUTO_KEY:KEY;
     if(typeof storage?.getItem!=='function'||typeof storage?.setItem!=='function')throw new Error('storage_unavailable');
     let raw;
-    try{raw=storage.getItem(KEY);}catch{throw new Error('storage_unavailable');}
+    try{raw=storage.getItem(key);}catch{throw new Error('storage_unavailable');}
     let state;
     try {
-      if(raw===null)state=validated({version:1,settings:defaults(),saved:[]});
-      else {if(typeof raw!=='string'||raw.length>1000000)throw new Error();state=validated(JSON.parse(raw));}
+      if(raw===null)state=auto?validated({version:3,settings:defaults(),saved:[],queued:[],confirmed:[],legacy:[],active:null,workspace_id:null,interval:5},true):validated({version:1,settings:defaults(),saved:[]});
+      else {if(typeof raw!=='string'||raw.length>1000000)throw new Error();state=validated(JSON.parse(raw),auto);}
     } catch{throw new Error('invalid_state');}
     function ensureCurrent(){
-      let value;try{value=storage.getItem(KEY);}catch{throw Error('storage_unconfirmed');}
+      let value;try{value=storage.getItem(key);}catch{throw Error('storage_unconfirmed');}
       if(value!==raw)throw Error('storage_conflict');
     }
     function commit(value){
-      const next=validated(value),serialized=JSON.stringify(next);
+      const next=validated(value,auto),serialized=JSON.stringify(next);
       if(serialized.length>1000000)throw new Error('storage_limit');
       // Single-tab contract; reject an observed stale snapshot rather than overwriting it.
       ensureCurrent();
-      try{storage.setItem(KEY,serialized);if(storage.getItem(KEY)!==serialized)throw Error();}
+      try{storage.setItem(key,serialized);if(storage.getItem(key)!==serialized)throw Error();}
       catch{throw Error('storage_unconfirmed');}
       raw=serialized;state=next;
     }
@@ -67,7 +71,13 @@
       return {id:state.active.id,events:state.active.keys.map(k=>map.get(k))};
     }
     return Object.freeze({
-      snapshot:()=>validated(state),
+      snapshot:()=>validated(state,auto),
+      bindWorkspace(id){
+        if(!auto||!Outbox.batchId(id))throw Error('invalid_workspace');
+        ensureCurrent();if(state.workspace_id!==null&&state.workspace_id!==id)throw Error('workspace_mismatch');
+        if(state.workspace_id===null)commit({...state,workspace_id:id});
+      },
+      setTransferInterval(interval){if(!auto||!bounded(interval,1,60))throw Error('invalid_interval');commit({...state,interval});},
       save(settings,records){
         const saved=Events.validateSaved(records),keys=new Set(saved.map(Outbox.key)),previous=new Set(state.saved.map(Outbox.key));
         if([...previous].some(k=>!keys.has(k)))throw Error('saved_history_missing');
@@ -84,13 +94,15 @@
         return batch();
       },
       currentBatch:batch,
-      async applyReceipt(receipt){
+      async applyReceipt(receipt,{accept=()=>true,workspace_id}={}){
+        if(auto&&(!state.workspace_id||workspace_id!==state.workspace_id))throw Error('workspace_mismatch');
         const current=batch();
         if(!current)throw Error('no_active_batch');
         const all=Outbox.validateReceipt(receipt,current,current.events),sha256=receipt.sha256;
         const verified=receipt.results.filter(r=>r.status==='verified').length;
         if(sha256!==await Outbox.digest(current.events))throw Error('receipt_digest_mismatch');
         if(state.active?.id!==current.id)throw Error('batch_changed');
+        if(!accept())throw Error('operation_cancelled');
         ensureCurrent();
         if(!all)return {ok:false,code:'partial_receipt',verified,total:current.events.length};
         const keys=new Set(current.events.map(Outbox.key));
@@ -100,9 +112,10 @@
       }
     });
   }
-  function clearStore(storage){
-    storage.removeItem(KEY);
-    if(storage.getItem(KEY)!==null)throw new Error('storage_unconfirmed');
+  function clearStore(storage,{auto=false}={}){
+    const key=auto?AUTO_KEY:KEY;
+    storage.removeItem(key);
+    if(storage.getItem(key)!==null)throw new Error('storage_unconfirmed');
   }
   // Deterministic synthetic stream: each cycle exposes one additional message.
   function streamRows(round) {
@@ -166,5 +179,5 @@
       snapshot:()=>({...scheduler.snapshot(),...counts,...metrics(),saved_count:engine.state().saved_count,lastCode,lastBatch})
     });
   }
-  return Object.freeze({KEY,IDS,source,defaults,validateSettings,createStore,clearStore,streamRows,createRun});
+  return Object.freeze({KEY,AUTO_KEY,IDS,source,defaults,validateSettings,createStore,clearStore,streamRows,createRun});
 });

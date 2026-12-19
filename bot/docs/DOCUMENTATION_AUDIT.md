@@ -56,3 +56,10 @@
 
 - Детальная спецификация принята владельцем. Сверено 33/33 прежних blob bot/ и 25/25 blob закреплённой копии MVP. Реализация HTTP и результаты в [STAGE_8_REPORT.md](STAGE_8_REPORT.md). Актуализированы статусы в README, ROADMAP, SPECIFICATION, INTEGRATION_CONTRACT, AGENTS, STAGE_8_SPECIFICATION; старые отчёты не переписаны.
 - 12/12 групп HTTP/SQLite, bot 134/134, MVP 15/15, контракт 7/7, офлайн-обмен 8/8 PASS. Не заявлена проверка HTTP-панели, автоотправки или Chrome/Windows; реализация следующих подэтапов не начата.
+
+## Дополнение 8.3 (19.12.2026)
+
+- 36/36 прежних blob bot/ совпали перед работой; старая file: панель и pinned MVP неизменны. Добавлены новые HTTP-ресурсы, схема v3 и ручной fallback; статусы обновлены в README, ROADMAP, SPECIFICATION, INTEGRATION_CONTRACT, AGENTS, STAGE_8_SPECIFICATION, STAGE_8_REPORT.
+- 146/146 bot, 5/5 групп синтетического UI/HTTP/SQLite, прежние HTTP 12/12, MVP 15/15, контракт 7/7 и офлайн-обмен 8/8 PASS. Настоящий Chromium не запустился; Chrome/Windows вручную не проверены, не выдавать DOM mock за браузер.
+
+- После 8.3: 15 Markdown-файлов, 138/138 относительных ссылок существуют.

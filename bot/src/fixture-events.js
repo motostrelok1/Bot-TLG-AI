@@ -3,8 +3,8 @@
   'use strict';
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else if (typeof window !== 'undefined' && window.location.protocol === 'file:' &&
-      /\/fixtures\/(messages|monitor)\.html$/.test(window.location.pathname)) window.FixtureEvents = api;
+  else if (typeof window !== 'undefined' && ((window.location.protocol === 'file:' &&
+      /\/fixtures\/(messages|monitor)\.html$/.test(window.location.pathname))||(window.location.origin==='http://127.0.0.1:8765'&&window.location.pathname==='/fixtures/monitor-auto.html'))) window.FixtureEvents = api;
 })(function () {
   'use strict';
   const IDS = Object.freeze(['fixture-webk-1','fixture-webk-2','fixture-webk-3']);
@@ -105,7 +105,7 @@
   }
   function readFixture(root, source) {
     const loc=root?.ownerDocument?.location;
-    if(!root?.isConnected || loc?.protocol!=='file:' || !((loc.pathname.endsWith('/fixtures/messages.html') && root.getAttribute('data-fixture-root')==='bot-messages-v1') || (loc.pathname.endsWith('/fixtures/monitor.html') && root.getAttribute('data-fixture-root')==='bot-monitor-v1'))) return result(false,'fixture_only');
+    if(!root?.isConnected || !((loc?.protocol==='file:' && ((loc.pathname.endsWith('/fixtures/messages.html') && root.getAttribute('data-fixture-root')==='bot-messages-v1') || (loc.pathname.endsWith('/fixtures/monitor.html') && root.getAttribute('data-fixture-root')==='bot-monitor-v1'))) || (loc?.origin==='http://127.0.0.1:8765' && loc.pathname==='/fixtures/monitor-auto.html' && root.getAttribute('data-fixture-root')==='bot-monitor-auto-v1'))) return result(false,'fixture_only');
     if(!validId(source)) return result(false,'invalid_source');
     const headers=root.querySelectorAll('[data-fixture-header]'), panels=root.querySelectorAll('[data-fixture-panel]');
     if(headers.length!==1 || panels.length!==1) return result(false,'ambiguous_structure');

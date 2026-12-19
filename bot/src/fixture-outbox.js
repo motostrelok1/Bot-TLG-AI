@@ -2,7 +2,7 @@
 (function(factory){
   'use strict';
   if(typeof module==='object'&&module.exports)module.exports=factory(require('./fixture-events.js'));
-  else if(typeof window!=='undefined'&&window.location.protocol==='file:'&&window.location.pathname.endsWith('/fixtures/monitor.html'))
+  else if(typeof window!=='undefined'&&((window.location.protocol==='file:'&&window.location.pathname.endsWith('/fixtures/monitor.html'))||(window.location.origin==='http://127.0.0.1:8765'&&window.location.pathname==='/fixtures/monitor-auto.html')))
     window.FixtureOutbox=factory(window.FixtureEvents);
 })(function(Events){
   'use strict';

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Панель обхода каналов — Bot-TLG-AI</title>
+<link rel="stylesheet" href="/fixtures/monitor-auto.css">
+</head>
+<body>
+<main>
+<h1>Панель обхода и чтения каналов</h1>
+<p class="muted">Этап 8. Только вымышленные источники. Обмен с выделенной тестовой БД через локальный MVP.</p>
+<div class="layout">
+<section class="card">
+<h2>Настройки</h2>
+<fieldset id="allow"><legend>Разрешённые каналы</legend>
+<label class="check"><input type="checkbox" value="fixture-1"> Канал А</label>
+<label class="check"><input type="checkbox" value="fixture-2"> Канал Б</label>
+<label class="check"><input type="checkbox" value="fixture-3"> Канал В</label>
+</fieldset>
+<label>Сценарий<select id="scenario">
+<option value="normal">Обычная загрузка</option>
+<option value="updated">Новые сообщения и правка</option>
+<option value="partial">Неполная история</option>
+<option value="timeout">Канал Б не загружается</option>
+<option value="wrong">Вместо Б открывается В</option>
+<option value="invalid">Неверное время в канале Б</option>
+<option value="conflict">Конфликт ID в канале Б</option>
+<option value="storage">Ошибка сохранения канала Б</option>
+<option value="stream">Новые сообщения в каждом цикле</option>
+<option value="dom">Изменение структуры канала Б</option>
+</select></label>
+<div class="fields">
+<label>Циклов<input id="maxCycles" type="number" min="1" max="20" step="1"></label>
+<label>Между каналами, сек.<input id="intervalMs" type="number" min="0.1" max="60" step="0.1"></label>
+<label>Между циклами, сек.<input id="cycleDelayMs" type="number" min="0.1" max="60" step="0.1"></label>
+<label>Таймаут, сек.<input id="timeoutMs" type="number" min="0.1" max="30" step="0.1"></label>
+<label>Имитация загрузки, сек.<input id="loadMs" type="number" min="0" max="30" step="0.1"></label>
+</div>
+<div class="actions">
+<button id="start" disabled>Старт</button><button id="pause" class="secondary" disabled>Пауза</button><button id="resume" class="secondary" disabled>Продолжить</button><button id="stop" class="danger" disabled>Стоп</button>
+</div>
+<p class="status" id="status" role="status" aria-live="polite">Остановлено. Выбери каналы и нажми «Старт».</p>
+<p class="muted" id="storage-status"></p>
+<p class="muted" id="network-status"></p>
+<button id="clear" class="secondary" disabled>Очистить локальные данные</button>
+<p class="muted small-note">После перезагрузки запуск только вручную. В фоновой вкладке — пауза; продолжение по кнопке. Настройки сохраняются по «Старт».</p>
+</section>
+<section class="card">
+<h2>Состояние обхода</h2>
+<div class="metrics">
+<div class="metric">Циклы<strong id="cycles">0 / 0</strong></div>
+<div class="metric">Проверено каналов<strong id="steps">0</strong></div>
+<div class="metric">Кликов<strong id="clicks">0</strong></div>
+<div class="metric">Новые за запуск<strong id="new_count">0</strong></div>
+<div class="metric">Уже сохранены<strong id="already_saved">0</strong></div>
+<div class="metric">Всего сохранено<strong id="saved_count">0</strong></div>
+<div class="metric">Изменены<strong id="edited_count">0</strong></div>
+<div class="metric">Не видны<strong id="missing_count">0</strong></div>
+<div class="metric">Время запуска, сек.<strong id="elapsed_ms">0</strong></div>
+<div class="metric">Средний шаг, мс<strong id="step_avg_ms">0</strong></div>
+<div class="metric">Макс. шаг, мс<strong id="step_max_ms">0</strong></div>
+</div>
+<div class="fixture" id="fixture" data-fixture-root="bot-monitor-auto-v1">
+<div id="rows" aria-label="Вымышленные каналы"></div>
+<div class="view">
+<strong id="header" data-fixture-header></strong>
+<div class="panel" id="panel" data-fixture-panel></div>
+</div>
+</div>
+</section>
+<section class="card wide">
+<h2>Передача событий в MVP</h2>
+<div class="transfer-fields">
+<label>Токен локального сервера<input id="token" type="password" autocomplete="off" spellcheck="false" maxlength="64" disabled></label>
+<label>Интервал отправки, сек.<input id="send-interval" type="number" min="1" max="60" step="1" value="5" disabled></label>
+</div>
+<div class="actions">
+<button id="connect" disabled>Подключить MVP</button><button id="send-start" disabled>Начать передачу</button><button id="send-pause" class="secondary" disabled>Пауза передачи</button><button id="send-resume" class="secondary" disabled>Продолжить передачу</button><button id="send-stop" class="danger" disabled>Стоп передачи</button>
+</div>
+<p id="workspace" class="workspace">Тестовая БД: не привязана.</p>
+<div class="metrics">
+<div class="metric">Ожидают подтверждения<strong id="outbox-pending">0</strong></div>
+<div class="metric">Подтверждены MVP<strong id="outbox-confirmed">0</strong></div>
+<div class="metric">Попытка пакета<strong id="send-attempt">0 / 5</strong></div>
+<div class="metric">Активный пакет<strong id="outbox-batch">0</strong></div>
+<div class="metric">Следующая проверка<strong class="small-value" id="send-next">—</strong></div>
+<div class="metric">Последнее подтверждение<strong class="small-value" id="send-last">—</strong></div>
+</div>
+<p class="status" id="transfer-status" role="status" aria-live="polite">Не подключено.</p>
+<div class="manual"><h2>Резервный ручной обмен</h2><div class="actions">
+<button id="export-batch" disabled>Скачать пакет JSON</button>
+<label class="secondary">Загрузить квитанцию MVP <input id="receipt-file" type="file" accept=".json,application/json" disabled></label>
+</div>
+<p class="muted">Останови передачу, обход и сервер; не закрывай эту вкладку. Используй команду import локального моста для той же тестовой БД и загрузи stage8-receipt-UUID.json из каталога receipts. Скачивание не подтверждает доставку.</p></div><p class="muted small-note">Старая file-панель хранится отдельно. При обновлении вкладки требуется повторный ввод действующего токена и ручной запуск.</p>
+</section>
+<section class="card wide">
+<h2>Журнал работы</h2>
+<pre id="log">—</pre>
+<p class="muted">Последний сохранённый пакет новых тестовых событий (JSON).</p>
+<pre id="events">[]</pre>
+</section>
+</div>
+</main>
+
+<script src="/src/fixture-navigation.js"></script>
+<script src="/src/fixture-cycle.js"></script>
+<script src="/src/fixture-events.js"></script>
+<script src="/src/fixture-outbox.js"></script>
+<script src="/src/fixture-monitor.js"></script>
+<script src="/src/fixture-auto-transfer.js"></script>
+<script src="/src/fixture-auto-ui.js"></script>
+</body>
+</html>
