@@ -4,7 +4,7 @@
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   else if (typeof window !== 'undefined' && window.location.protocol === 'file:' &&
-           /\/fixtures\/(navigation|cycle)\.html$/.test(window.location.pathname)) {
+           /\/fixtures\/(navigation|cycle|monitor)\.html$/.test(window.location.pathname)) {
     window.FixtureNavigation = api;
   }
 })(function () {
@@ -23,8 +23,10 @@
   function isFixture(root) {
     const location = root?.ownerDocument?.location;
     return Boolean(root?.isConnected && location?.protocol === 'file:' &&
-      /\/fixtures\/(navigation|cycle)\.html$/.test(location.pathname) &&
-      root.getAttribute('data-fixture-root') === 'bot-navigation-v1');
+      ((/\/fixtures\/(navigation|cycle)\.html$/.test(location.pathname) &&
+      root.getAttribute('data-fixture-root') === 'bot-navigation-v1') ||
+      (location.pathname.endsWith('/fixtures/monitor.html') &&
+      root.getAttribute('data-fixture-root') === 'bot-monitor-v1')));
   }
 
   function wait(ms, signal) {
@@ -142,8 +144,8 @@
         if (halted) return result(false, 'stopped', { halted: true });
         if (busy) return result(false, 'busy');
         if (!isFixture(root)) return stop('fixture_only');
-        // Asynchronous navigation is restricted to the separate stage 3 fixture.
-        if (!root.ownerDocument.location.pathname.endsWith('/fixtures/cycle.html')) return stop('fixture_only');
+        // Asynchronous navigation is restricted to the cycle/monitor fixtures.
+        if (!/\/fixtures\/(cycle|monitor)\.html$/.test(root.ownerDocument.location.pathname)) return stop('fixture_only');
         if (!validId(targetId) || !approved.has(targetId)) return stop('not_allowed');
         if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000 ||
             !Number.isInteger(pollMs) || pollMs < 1 || pollMs > timeoutMs) return stop('invalid_timing');
