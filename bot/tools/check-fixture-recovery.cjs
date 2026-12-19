@@ -10,11 +10,11 @@ const mvp=path.resolve(process.argv[2]),root=fs.mkdtempSync(path.join(os.tmpdir(
 const storage=memory(),settings={...Monitor.defaults(),ids:[Monitor.IDS[0]]},checks=[],posts=[];
 const event=(id,text='Синтетика')=>({source_id:'fixture-webk-1',message_id:id,published_at:'2026-12-19T12:00:00.000Z',received_at:'2026-12-19T12:01:00.000Z',text,author_id:null,author_name:null,username:null,message_url:null});
 let bridge,store,t,clock,fault=null;
-function stats(){
-  const db=new DatabaseSync(path.join(dir,'import','synthetic-stage7.sqlite'),{readOnly:true});
+function stats(workspace=dir){
+  const db=new DatabaseSync(path.join(workspace,'import','synthetic-stage7.sqlite'),{readOnly:true});
   try{return {messages:db.prepare('select count(*) n from messages').get().n,jobs:db.prepare("select count(*) n from jobs where kind='filter'").get().n,orphans:db.prepare('select count(*) n from jobs j left join messages m on j.message_id=m.id where m.id is null').get().n};}finally{db.close();}
 }
-function exactCounts(n){assert.deepEqual(stats(),{messages:n,jobs:n,orphans:0});}
+function exactCounts(n,workspace=dir){assert.deepEqual(stats(workspace),{messages:n,jobs:n,orphans:0});}
 function timers(){let seq=0,now=0;const m=new Map();return {now:()=>now,schedule(fn,ms){const id=++seq;m.set(id,{fn,ms});return id;},cancelTimer:id=>m.delete(id),fire(ms){const hit=[...m].find(([,v])=>v.ms===ms);assert.ok(hit,'expected timer '+ms);m.delete(hit[0]);now+=ms;hit[1].fn();},size:()=>m.size};}
 async function client(){
   clock=timers();
@@ -68,7 +68,40 @@ async function main(){
   assert.equal((await request([event('007')],id)).status,200);exactCounts(7);
   assert.equal(JSON.parse(fs.readFileSync(marker,'utf8')).batches.length,MAX_BATCHES);
   checks.push('registry boundary: seeded marker to 599, real import 600, new 601 rejected, known batch retry still verifies');
-  console.log(JSON.stringify({status:'PASS',checks:checks.length,details:checks,actual_messages:7,actual_jobs:7,registry_boundary:'test-only seeded marker'}));
+  // Regression for Windows FlushFileBuffers/EPERM after a successful first import.
+  // Only intercept the exact test receipt descriptor: one forced flush failure
+  // creates the real pending workspace; subsequent read-only flushes fail as
+  // on the owner's Windows. SQLite and HTTP are not mocked.
+  await bridge.close();bridge=null;
+  const winDir=path.join(root,'windows-flush'),winId=randomUUID(),winEvents=['001','002','003','004'].map(id=>event(id));
+  const receiptPath=path.join(winDir,'import','receipt-'+winId+'.json');
+  const winMarker=path.join(winDir,'stage8-workspace.json');
+  const realOpen=fs.openSync,realSync=fs.fsyncSync,realClose=fs.closeSync,descriptors=new Map(),flushed=[];
+  let forceFailure=true;
+  fs.openSync=function(p,flags,...args){const fd=realOpen.call(fs,p,flags,...args);if(p===receiptPath)descriptors.set(fd,flags);return fd;};
+  fs.closeSync=function(fd){descriptors.delete(fd);return realClose.call(fs,fd);};
+  fs.fsyncSync=function(fd){
+    if(descriptors.has(fd)){
+      const mode=descriptors.get(fd);flushed.push(mode);
+      if(forceFailure||mode==='r'){forceFailure=false;throw Object.assign(Error('test receipt flush EPERM'),{code:'EPERM'});}
+    }
+    return realSync.call(fs,fd);
+  };
+  try{
+    bridge=await startBridge(mvp,winDir);const winWorkspace=bridge.workspace_id;
+    const failed=await request(winEvents,winId);
+    assert.equal(failed.status,503);assert.equal(failed.body.code,'import_unconfirmed');
+    assert.equal(JSON.parse(fs.readFileSync(winMarker,'utf8')).database,'pending');
+    const receipt=JSON.parse(fs.readFileSync(receiptPath,'utf8'));
+    assert.equal(receipt.results.filter(r=>r.status==='verified').length,4);exactCounts(4,winDir);
+    await bridge.close();bridge=null;bridge=await startBridge(mvp,winDir);assert.equal(bridge.workspace_id,winWorkspace);
+    const recovered=await request(winEvents,winId);assert.equal(recovered.status,200);assert.equal(recovered.body.status,'verified');
+    assert.deepEqual(recovered.body.receipt,receipt);exactCounts(4,winDir);
+    const saved=JSON.parse(fs.readFileSync(winMarker,'utf8'));assert.equal(saved.database,'ready');assert.equal(saved.batches.length,1);
+    assert.deepEqual(flushed,['r+','r+']);
+  }finally{fs.openSync=realOpen;fs.fsyncSync=realSync;fs.closeSync=realClose;}
+  checks.push('Windows flush EPERM regression: real 4 committed rows, pending marker and receipt; restart/retry exact UUID, verified, ready, 4 jobs (simulated Windows descriptor restriction)');
+  console.log(JSON.stringify({status:'PASS',checks:checks.length,details:checks,actual_messages:7,actual_jobs:7,windows_recovery_messages:4,windows_recovery_jobs:4,registry_boundary:'test-only seeded marker'}));
 }
 main().catch(e=>{console.error(JSON.stringify({status:'FAIL',passed:checks.length,code:e.code||'check_failed',diagnostic:e.message}));process.exitCode=1;})
 .finally(async()=>{t?.stop();if(bridge)await bridge.close();fs.rmSync(root,{recursive:true,force:true});});

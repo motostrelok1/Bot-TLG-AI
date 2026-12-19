@@ -26,7 +26,9 @@ const ownFile=p=>{const s=fs.lstatSync(p);if(!s.isFile()||s.nlink!==1)fail(503,'
 const exists=p=>{try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}};
 const within=(base,target)=>{const r=path.relative(base,target);return !r||(!path.isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+path.sep));};
 const readOwn=(p,limit)=>{if(ownFile(p).size>limit)fail(503,'invalid_workspace');return fs.readFileSync(p);};
-function syncFile(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+// Windows FlushFileBuffers needs a write-capable handle. r+ preserves the
+// receipt bytes (no creation/truncation) and permits the same durable flush.
+function syncFile(p){ownFile(p);const fd=fs.openSync(p,'r+');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 function syncDir(p){if(process.platform==='win32')return;const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 function atomicState(dir,state){
   const tmp=path.join(dir,TEMP),dst=path.join(dir,MARKER);

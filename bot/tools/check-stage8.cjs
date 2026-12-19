@@ -35,7 +35,7 @@ try{
   integration('check-fixture-transfer',8);
   integration('check-fixture-bridge',12);
   integration('check-fixture-auto',5);
-  integration('check-fixture-recovery',5);
+  integration('check-fixture-recovery',6);
   integration('check-fixture-acceptance',7);
   console.log(JSON.stringify({status:'PASS',node:process.version,platform:process.platform,mvp_commit:MVP_COMMIT,
     elapsed_ms:Math.round(performance.now()-started),suites,manual_browser:'not_tested'}));
