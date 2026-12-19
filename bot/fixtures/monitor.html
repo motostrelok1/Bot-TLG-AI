@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Панель обхода каналов — Bot-TLG-AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#18283b;font:15px/1.5 system-ui,sans-serif}main{max-width:1240px;margin:auto;padding:26px 20px}h1{font-size:28px;line-height:1.2;margin:0 0 6px}h2{font-size:18px;margin:0 0 12px}.muted{color:#526275;font-size:13px}p{margin:0 0 12px}.layout{display:grid;grid-template-columns:minmax(270px,1fr) minmax(340px,1.7fr);gap:16px;margin-top:20px}.card{background:white;border:1px solid #dbe3ed;border-radius:12px;padding:18px;min-width:0}fieldset{border:0;margin:0 0 12px;padding:0}legend,label{font-size:14px;font-weight:600}label{display:block;margin:5px 0}.check{font-weight:400}.fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}select,input[type=number],button{font:inherit}select,input[type=number]{width:100%;display:block;padding:8px;margin-top:4px;border:1px solid #acbdcf;border-radius:7px;background:white;color:#18283b}button{padding:8px 12px;border:1px solid #245293;background:#245293;color:white;border-radius:7px;font-weight:600;cursor:pointer}.secondary{background:white;color:#245293}.danger{background:#a12b32;border-color:#a12b32}button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #86b2f1;outline-offset:2px}.actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.status{padding:12px;background:#eef3fa;border-radius:8px;overflow-wrap:anywhere}.status[data-tone=ok]{background:#e5f5ec;color:#125b36}.status[data-tone=error]{background:#fce9e8;color:#99282b}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:16px}.metric{background:#f4f6fa;padding:10px;border-radius:7px;color:#526275;font-size:12px}.metric strong{display:block;color:#18283b;font-size:24px}.fixture{display:grid;grid-template-columns:minmax(115px,1fr) minmax(180px,2fr);gap:12px}.channel{display:block;width:100%;text-align:left;margin-bottom:7px;border:1px solid #dbe3ed;color:#18283b;background:white;cursor:default}.channel.active{box-shadow:inset 3px 0 #245293;background:#eaf1ff}.post{border:1px solid #e0e6ef;background:#fafbfd;border-radius:7px;padding:9px;margin-top:7px;overflow-wrap:anywhere}.post small{display:block;color:#526275;font-size:11px}.panel{min-height:45px}.view{border-left:1px solid #dbe3ed;padding-left:12px;min-width:0}pre{background:#f4f6fa;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;border-radius:7px;font:12px/1.5 ui-monospace,monospace}@media(max-width:730px){main{padding:18px 12px}.layout,.fixture{grid-template-columns:1fr}.view{border-left:0;padding-left:0}}
+</style>
+</head>
+<body>
+<main>
+<h1>Панель обхода и чтения каналов</h1>
+<p class="muted">Этап 5. Только вымышленные источники. Сохранение в браузере, без Telegram и сетевых запросов.</p>
+<div class="layout">
+<section class="card">
+<h2>Настройки</h2>
+<fieldset id="allow"><legend>Разрешённые каналы</legend>
+<label class="check"><input type="checkbox" value="fixture-1"> Канал А</label>
+<label class="check"><input type="checkbox" value="fixture-2"> Канал Б</label>
+<label class="check"><input type="checkbox" value="fixture-3"> Канал В</label>
+</fieldset>
+<label>Сценарий<select id="scenario">
+<option value="normal">Обычная загрузка</option>
+<option value="updated">Новые сообщения и правка</option>
+<option value="partial">Неполная история</option>
+<option value="timeout">Канал Б не загружается</option>
+<option value="wrong">Вместо Б открывается В</option>
+<option value="invalid">Неверное время в канале Б</option>
+<option value="conflict">Конфликт ID в канале Б</option>
+<option value="storage">Ошибка сохранения канала Б</option>
+</select></label>
+<div class="fields">
+<label>Циклов<input id="maxCycles" type="number" min="1" max="20" step="1"></label>
+<label>Между каналами, сек.<input id="intervalMs" type="number" min="0.1" max="60" step="0.1"></label>
+<label>Между циклами, сек.<input id="cycleDelayMs" type="number" min="0.1" max="60" step="0.1"></label>
+<label>Таймаут, сек.<input id="timeoutMs" type="number" min="0.1" max="30" step="0.1"></label>
+<label>Имитация загрузки, сек.<input id="loadMs" type="number" min="0" max="30" step="0.1"></label>
+</div>
+<div class="actions">
+<button id="start">Старт</button><button id="pause" class="secondary" disabled>Пауза</button><button id="resume" class="secondary" disabled>Продолжить</button><button id="stop" class="danger" disabled>Стоп</button>
+</div>
+<p class="status" id="status" role="status" aria-live="polite">Остановлено. Выбери каналы и нажми «Старт».</p>
+<p class="muted" id="storage-status"></p>
+<button id="clear" class="secondary">Очистить локальные данные</button>
+<p class="muted" style="margin:8px 0 0">После перезагрузки запуск только вручную. Настройки сохраняются по «Старт».</p>
+</section>
+<section class="card">
+<h2>Состояние обхода</h2>
+<div class="metrics">
+<div class="metric">Циклы<strong id="cycles">0 / 0</strong></div>
+<div class="metric">Проверено каналов<strong id="steps">0</strong></div>
+<div class="metric">Кликов<strong id="clicks">0</strong></div>
+<div class="metric">Новые за запуск<strong id="new_count">0</strong></div>
+<div class="metric">Уже сохранены<strong id="already_saved">0</strong></div>
+<div class="metric">Всего сохранено<strong id="saved_count">0</strong></div>
+<div class="metric">Изменены<strong id="edited_count">0</strong></div>
+<div class="metric">Не видны<strong id="missing_count">0</strong></div>
+</div>
+<div class="fixture" id="fixture" data-fixture-root="bot-monitor-v1">
+<div id="rows" aria-label="Вымышленные каналы"></div>
+<div class="view">
+<strong id="header" data-fixture-header></strong>
+<div class="panel" id="panel" data-fixture-panel></div>
+</div>
+</div>
+</section>
+<section class="card" style="grid-column:1/-1">
+<h2>Журнал работы</h2>
+<pre id="log">—</pre>
+<p class="muted">Последний сохранённый пакет новых тестовых событий (JSON).</p>
+<pre id="events">[]</pre>
+</section>
+</div>
+</main>
+<script src="../src/fixture-navigation.js"></script>
+<script src="../src/fixture-cycle.js"></script>
+<script src="../src/fixture-events.js"></script>
+<script src="../src/fixture-monitor.js"></script>
+<script>
+(function(){
+'use strict';
+const $=id=>document.getElementById(id),fixture=$('fixture'),rows=$('rows'),header=$('header'),panel=$('panel'),scenario=$('scenario');
+const names={'fixture-1':'Канал А','fixture-2':'Канал Б','fixture-3':'Канал В'};
+const fields=['maxCycles','intervalMs','cycleDelayMs','timeoutMs','loadMs'],checks=Array.from($('allow').querySelectorAll('input'));
+const active=s=>['running','paused','pausing','stopping'].includes(s);
+let store=null,runner=null,busy=false,clicks=0,logs=[],timer=null,config=FixtureMonitor.defaults(),storageBroken=false;
+function status(message,tone=''){$('status').textContent=message;$('status').dataset.tone=tone;}
+function log(e){logs.push(JSON.stringify(e));if(logs.length>300)logs.shift();$('log').textContent=logs.join('\n');$('log').scrollTop=$('log').scrollHeight;}
+function stopTimer(){if(timer!==null)clearTimeout(timer);timer=null;}
+function readSettings(){
+  const out={ids:checks.filter(x=>x.checked).map(x=>x.value)};
+  for(const key of fields){const val=$(key).value;out[key]=val.trim()===''?NaN:key==='maxCycles'?Number(val):Math.round(Number(val)*1000);}
+  return FixtureMonitor.validateSettings(out);
+}
+function restoreFields(settings){
+  config=settings;checks.forEach(c=>c.checked=settings.ids.includes(c.value));
+  fields.forEach(k=>$(k).value=String(k==='maxCycles'?settings[k]:settings[k]/1000));
+}
+function init(){
+  try {
+    store=FixtureMonitor.createStore(window.localStorage);
+    const saved=store.snapshot();restoreFields(saved.settings);
+    $('saved_count').textContent=saved.saved.length;
+    $('storage-status').textContent='Хранилище: '+saved.saved.length+' тестовых сообщений. Открой этот же файл для восстановления.';
+    storageBroken=false;status('Остановлено. Выбери каналы и нажми «Старт».');
+  }catch(e){
+    store=null;storageBroken=true;restoreFields(FixtureMonitor.defaults());
+    $('saved_count').textContent='—';$('storage-status').textContent='Хранилище не открыто.';
+    status(e.message==='invalid_state'?'Локальные данные повреждены. Очисти их перед запуском.':'Локальное хранилище недоступно. Запуск заблокирован.','error');
+  }
+  controls();
+}
+function controls(){
+  const state=runner?.snapshot().state??'idle';
+  for(const el of [...checks,...fields.map($),scenario])el.disabled=busy;
+  $('start').disabled=busy||storageBroken;
+  $('pause').disabled=!busy||state!=='running';
+  $('resume').disabled=!busy||!['paused','pausing'].includes(state);
+  $('stop').disabled=!busy||!['running','paused','pausing'].includes(state);
+  $('clear').disabled=busy;
+}
+const sample=(id,text,time='2026-12-18T15:00:00+03:00',kind='text')=>({id,text,time,kind});
+function samples(id){
+  const first=sample('001','Ищу мастера по ремонту стиральной машины в Москве.');
+  const second=sample('002','Холодильник не охлаждает. Нужна диагностика.','2026-12-18T12:05:00Z');
+  const third=sample('005','Нужен ремонт посудомоечной машины.','2026-12-18T12:15:00Z');
+  const extra=[sample('003','Дата публикации',null,'service'),sample('004','Фотография без подписи',null,'media')];
+  if(scenario.value==='updated')return [first,{...second,text:second.text+' Сегодня.'},third,...extra];
+  if(scenario.value==='partial')return [first];
+  if(id==='fixture-2'&&scenario.value==='invalid')return [first,{...second,time:'2026-02-30T00:00:00Z'}];
+  if(id==='fixture-2'&&scenario.value==='conflict')return [first,{...first,text:'Противоречащий дубликат'}];
+  return [first,second,{...first},...extra];
+}
+function showView(id,ready=true){
+  for(const row of rows.querySelectorAll('[data-fixture-row]'))row.classList.toggle('active',row.getAttribute('data-fixture-peer-id')===id);
+  header.textContent=names[id];header.setAttribute('data-fixture-peer-id',id);header.setAttribute('data-fixture-source',FixtureMonitor.source[id]);
+  panel.setAttribute('data-fixture-peer-id',id);panel.setAttribute('data-fixture-source',FixtureMonitor.source[id]);panel.setAttribute('data-fixture-ready',String(ready));
+  panel.replaceChildren();
+  if(!ready){panel.textContent='Загрузка…';return;}
+  for(const item of samples(id)){
+    const el=document.createElement('div');el.className='post';el.setAttribute('data-fixture-message','');el.setAttribute('data-fixture-kind',item.kind);el.setAttribute('data-fixture-mid',item.id);
+    if(item.time)el.setAttribute('data-fixture-time',item.time);
+    const meta=document.createElement('small');meta.textContent='ID '+item.id+' · '+(item.time||item.kind);
+    const body=document.createElement('div');body.textContent=item.text;if(item.kind==='text')body.setAttribute('data-fixture-text','');
+    el.append(meta,body);panel.append(el);
+  }
+}
+for(const id of FixtureMonitor.IDS){
+  const row=document.createElement('button');row.type='button';row.className='channel';row.textContent=names[id];
+  row.setAttribute('data-fixture-row','');row.setAttribute('data-fixture-peer-id',id);row.setAttribute('data-fixture-kind','channel');
+  row.addEventListener('click',e=>{
+    if(e.isTrusted||!busy)return;
+    stopTimer();clicks++;$('clicks').textContent=clicks;
+    if(id==='fixture-2'&&scenario.value==='wrong'){showView('fixture-3');return;}
+    if(id==='fixture-2'&&scenario.value==='timeout'){showView(id,false);return;}
+    if(config.loadMs===0){showView(id);return;}
+    showView(id,false);timer=setTimeout(()=>{timer=null;showView(id);},config.loadMs);
+  });
+  rows.append(row);
+}
+function render(s){
+  $('cycles').textContent=s.cycles+' / '+s.maxCycles;$('steps').textContent=s.steps;
+  for(const key of ['new_count','already_saved','saved_count','edited_count','missing_count'])$(key).textContent=s[key];
+  $('events').textContent=JSON.stringify(s.lastBatch?.events??[],null,2);
+}
+function onEvent(e){
+  log(e);
+  if(!runner)return;
+  render(runner.snapshot());controls();
+  const messages={running:'Обход выполняется',paused:'Пауза: обход приостановлен',pausing:'Пауза после текущего шага',stopping:'Остановка…',stopped:'Остановлено',completed:'Все циклы завершены',error:'Обход остановлен из-за ошибки'};
+  if(e.code==='step_failed'){status('Ошибка: '+e.navigationCode,'error');return;}
+  if(e.code==='messages_saved'){status('Сообщения сохранены · '+e.source_id,'ok');return;}
+  if(e.code==='state')status(messages[e.state]||e.state,e.state==='completed'?'ok':e.state==='error'?'error':'');
+}
+$('start').addEventListener('click',async()=>{
+  if(busy||!store)return;
+  try {config=readSettings();}catch{status('Выбери 1–3 канала и проверь интервалы.','error');return;}
+  clicks=0;logs=[];$('clicks').textContent='0';$('log').textContent='—';$('events').textContent='[]';stopTimer();showView('fixture-1');
+  const chosen=scenario.value;
+  // Fault injection affects the simulated save of B only, not settings or A.
+  const activeStore=chosen==='storage'?{
+    snapshot:()=>store.snapshot(),
+    save(settings,records){
+      if(records.some(r=>r.source_id==='fixture-webk-2')&&!store.snapshot().saved.some(r=>r.source_id==='fixture-webk-2'))throw new Error('simulated_storage_error');
+      // Also fail on repeated reads of B when B had been stored before this run.
+      if(panel.getAttribute('data-fixture-source')==='fixture-webk-2')throw new Error('simulated_storage_error');
+      store.save(settings,records);
+    }
+  }:store;
+  try{runner=FixtureMonitor.createRun(fixture,activeStore,config,{onEvent});}catch{status('Не удалось подготовить обход.','error');return;}
+  busy=true;controls();
+  const r=runner.start();
+  if(!r.ok){busy=false;status('Ошибка: '+r.code,'error');log({code:r.code});render(runner.snapshot());controls();return;}
+  await runner.done();stopTimer();busy=false;
+  const end=runner.snapshot();render(end);controls();
+  $('storage-status').textContent='Хранилище: '+store.snapshot().saved.length+' тестовых сообщений.';
+  if(end.state==='error')status('Ошибка: '+(end.lastCode||'run_error')+'. Обход остановлен.','error');
+  else status(end.state==='completed'?'Все циклы завершены.':'Остановлено.',end.state==='completed'?'ok':'');
+});
+$('pause').addEventListener('click',()=>runner?.pause());
+$('resume').addEventListener('click',()=>runner?.resume());
+$('stop').addEventListener('click',()=>runner?.stop());
+$('clear').addEventListener('click',()=>{
+  if(busy||!window.confirm('Удалить сохранённые тестовые сообщения и настройки только этого стенда?'))return;
+  try{FixtureMonitor.clearStore(window.localStorage);runner=null;logs=[];$('log').textContent='—';$('events').textContent='[]';$('cycles').textContent='0 / 0';for(const k of ['steps','clicks','new_count','already_saved','edited_count','missing_count'])$(k).textContent='0';scenario.value='normal';showView('fixture-1');init();}
+  catch{status('Не удалось очистить локальные данные.','error');}
+});
+scenario.addEventListener('change',()=>{if(!busy){stopTimer();showView('fixture-1');}});
+showView('fixture-1');init();
+})();
+</script>
+</body>
+</html>
