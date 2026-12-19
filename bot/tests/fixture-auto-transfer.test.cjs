@@ -131,3 +131,91 @@ test('browser modules only expose automatic adapter on exact loopback path',()=>
   }
   const window={location:{origin:Transfer.ORIGIN,pathname:'/fixtures/monitor-auto.html'},FixtureOutbox:Outbox};vm.runInNewContext(code,{window});assert.ok(window.FixtureAutoTransfer);
 });
+test('pause during retry preserves backoff and attempts; stop cancels all timers',async()=>{
+  const {store}=newStore(),c=client(store,{responder:()=>json({version:1,code:'busy'},429)});
+  await c.t.connect(TOKEN);c.t.start(1);await idle(c.t);assert.equal(c.t.snapshot().nextAt,5000);
+  c.t.pause();assert.deepEqual(c.clock.sizes(),[]);assert.equal(c.t.resume().ok,true);
+  assert.deepEqual(c.clock.sizes(),[5000]);assert.equal(c.calls.length,2);
+  c.responder(b=>json(envelope(b)));await c.clock.fire(5000);await idle(c.t);
+  assert.deepEqual(c.t.snapshot().metrics,{postAttempts:2,retryAttempts:1,verifiedBatches:1,verifiedEvents:2});
+  c.t.stop();assert.deepEqual(c.clock.sizes(),[]);
+});
+test('missing visibility callback during response and waiting is fail-closed',async()=>{
+  for(const waiting of [false,true]){
+    const {store}=newStore();let visible=true,finish;
+    const c=client(store,{visible:()=>visible,responder:b=>waiting?json({version:1,code:'busy'},429):new Promise(r=>{finish=()=>r(json(envelope(b)));})});
+    await c.t.connect(TOKEN);c.t.start(1);
+    if(waiting){await idle(c.t);visible=false;await c.clock.fire(5000);}
+    else {await until(()=>!!finish);visible=false;finish();await idle(c.t);}
+    assert.equal(c.t.snapshot().phase,'paused');assert.equal(c.t.snapshot().armed,false);
+    assert.equal(store.snapshot().confirmed.length,0);assert.ok(store.currentBatch());assert.deepEqual(c.clock.sizes(),[]);
+    visible=true;c.responder(b=>json(envelope(b)));c.t.resume();await idle(c.t);
+    assert.equal(store.snapshot().confirmed.length,2);c.t.stop();
+  }
+});
+test('lost ownership without event blocks response and all further operations',async()=>{
+  const {store}=newStore();let owned=true,finish;
+  const c=client(store,{owned:()=>owned,responder:b=>new Promise(r=>{finish=()=>r(json(envelope(b)));})});
+  await c.t.connect(TOKEN);c.t.start(1);await until(()=>!!finish);owned=false;finish();await idle(c.t);
+  assert.equal(c.t.snapshot().lastError,'ownership_lost');assert.equal(c.t.snapshot().canConnect,false);
+  assert.equal(c.t.snapshot().connected,false);assert.equal(store.snapshot().queued.length,2);
+  owned=true;assert.equal((await c.t.connect(TOKEN)).ok,false);assert.deepEqual(c.clock.sizes(),[]);
+});
+test('request timeout and late reply cannot confirm; retry sends exact same payload',async()=>{
+  const {store}=newStore();let finish;
+  const c=client(store,{responder:b=>new Promise(r=>{finish=()=>r(json(envelope(b)));})});
+  await c.t.connect(TOKEN);c.t.start(1);await until(()=>!!finish);
+  await c.clock.fire(45000);await idle(c.t);finish();await turn();
+  assert.equal(store.snapshot().confirmed.length,0);assert.equal(c.t.snapshot().lastError,'request_timeout');
+  c.responder(b=>json(envelope(b)));await c.clock.fire(5000);await idle(c.t);
+  assert.deepEqual(c.calls[1].body,c.calls[2].body);assert.equal(store.snapshot().confirmed.length,2);c.t.stop();
+});
+test('duplicate escaped keys, invalid UTF-8, depth and huge JSON are not accepted as receipts',async()=>{
+  for(const corrupt of [
+    b=>JSON.stringify(envelope(b)).replace('"version":1','"version":1,"ver\\u0073ion":1'),
+    ()=>new Uint8Array([0xff,0xfe]),()=>JSON.stringify(Array(500001).fill(0)),()=> '['.repeat(12)+'0'+']'.repeat(12)
+  ]){
+    const {store}=newStore(),c=client(store,{responder:b=>new Response(corrupt(b),{headers:{'Content-Type':'application/json'}})});
+    await c.t.connect(TOKEN);c.t.start(1);await idle(c.t);
+    assert.equal(c.t.snapshot().lastError,'invalid_response');assert.equal(store.snapshot().confirmed.length,0);
+    assert.equal(store.snapshot().queued.length,2);assert.deepEqual(c.clock.sizes(),[]);
+  }
+  assert.throws(()=>Transfer.decodeReply(Buffer.from('{"status":"partial","status":"verified"}')),/invalid_response/);
+  assert.throws(()=>Transfer.decodeReply(Buffer.from([0xff])),/invalid_response/);
+});
+test('external storage change while idle is detected without a storage event',async()=>{
+  const storage=memory(),store=Monitor.createStore(storage,{auto:true}),c=client(store);
+  await c.t.connect(TOKEN);c.t.start(1);await idle(c.t);
+  Monitor.createStore(storage,{auto:true}).save(settings,[event('003')]);
+  await c.clock.fire(1000);await idle(c.t);
+  assert.equal(c.t.snapshot().lastError,'storage_conflict');assert.equal(c.t.snapshot().blocked,true);assert.equal(c.calls.length,1);
+  assert.equal(Monitor.createStore(storage,{auto:true}).snapshot().queued.length,1);
+});
+test('after-write readback failure is not reported as verified; reopening reconciles durable state',async()=>{
+  const {store,storage}=newStore();let finish;const c=client(store,{responder:b=>new Promise(r=>{finish=()=>r(json(envelope(b)));})});
+  await c.t.connect(TOKEN);c.t.start(1);await until(()=>!!finish);
+  const set=storage.setItem,get=storage.getItem;let written=false;
+  storage.setItem=(k,v)=>{set(k,v);written=true;};storage.getItem=k=>{if(written)throw Error('readback');return get(k);};
+  finish();await idle(c.t);assert.equal(c.t.snapshot().lastError,'storage_unconfirmed');assert.equal(c.t.snapshot().metrics.verifiedEvents,0);
+  assert.equal(store.snapshot().queued.length,2);storage.getItem=get;storage.setItem=set;
+  assert.equal(Monitor.createStore(storage,{auto:true}).snapshot().confirmed.length,2);
+});
+test('storage event count and serialized size limits leave previous active package intact',()=>{
+  const {store,storage}=newStore();store.prepareBatch(randomUUID());
+  const original=storage.getItem(KEY),batch=store.currentBatch();
+  assert.throws(()=>store.save(settings,Array.from({length:601},(_,i)=>event(String(i+100)))),/storage_limit/);
+  assert.throws(()=>store.save(settings,[...store.snapshot().saved,...Array.from({length:100},(_,i)=>event(String(i+100),'x'.repeat(6000)))]),/storage_limit/);
+  assert.equal(storage.getItem(KEY),original);assert.deepEqual(store.currentBatch(),batch);
+  store.save(settings,[...store.snapshot().saved,...Array.from({length:598},(_,i)=>event(String(i+100)))]);
+  assert.equal(store.snapshot().saved.length,600);assert.deepEqual(store.currentBatch(),batch);
+  assert.throws(()=>store.save(settings,[...store.snapshot().saved,event('999')]),/storage_limit/);
+  assert.equal(store.snapshot().saved.length,600);
+});
+test('diagnostic journal is bounded and contains neither token, message text nor raw reply',async()=>{
+  const {store}=newStore(),c=client(store);
+  await c.t.connect(TOKEN);c.t.start(1);await idle(c.t);c.t.stop();
+  for(let i=0;i<120;i++)c.t.stop();
+  const s=c.t.snapshot();assert.equal(s.journal.length,100);
+  assert.equal(s.metrics.verifiedEvents,2);assert.ok(!JSON.stringify(s).includes(TOKEN));assert.ok(!JSON.stringify(s).includes('Синтетика'));
+  s.journal[0].code='changed';assert.notEqual(c.t.snapshot().journal[0].code,'changed');
+});

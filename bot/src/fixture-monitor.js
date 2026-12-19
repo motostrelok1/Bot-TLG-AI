@@ -72,6 +72,7 @@
     }
     return Object.freeze({
       snapshot:()=>validated(state,auto),
+      assertCurrent:ensureCurrent,
       bindWorkspace(id){
         if(!auto||!Outbox.batchId(id))throw Error('invalid_workspace');
         ensureCurrent();if(state.workspace_id!==null&&state.workspace_id!==id)throw Error('workspace_mismatch');
@@ -79,6 +80,7 @@
       },
       setTransferInterval(interval){if(!auto||!bounded(interval,1,60))throw Error('invalid_interval');commit({...state,interval});},
       save(settings,records){
+        if(auto&&Array.isArray(records)&&records.length>600)throw Error('storage_limit');
         const saved=Events.validateSaved(records),keys=new Set(saved.map(Outbox.key)),previous=new Set(state.saved.map(Outbox.key));
         if([...previous].some(k=>!keys.has(k)))throw Error('saved_history_missing');
         const added=saved.filter(e=>!previous.has(Outbox.key(e)));

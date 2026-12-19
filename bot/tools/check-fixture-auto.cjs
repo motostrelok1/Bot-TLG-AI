@@ -51,7 +51,7 @@ async function main(){
   const result=await offlineImport(mvp,dir,file);assert.equal(result.status,'verified');assert.equal(result.verified,2);assert.equal(result.workspace_id,workspace);
   const receipt=JSON.parse(fs.readFileSync(path.join(dir,result.file),'utf8'));
   const cli=spawnSync(process.execPath,[path.join(__dirname,'fixture-bridge.cjs'),'import',mvp,dir,file],{encoding:'utf8',timeout:60000});assert.equal(cli.status,0);const result2=JSON.parse(cli.stdout);assert.equal(result2.file,result.file);assert.equal(stats().jobs,14);
-  const upload=async value=>{const raw=JSON.stringify(value);ui['receipt-file'].files=[{size:Buffer.byteLength(raw),text:async()=>raw}];await ui['receipt-file'].listeners.change();};
+  const upload=async value=>{const raw=JSON.stringify(value);ui['receipt-file'].files=[{size:Buffer.byteLength(raw),arrayBuffer:async()=>Buffer.from(raw)}];await ui['receipt-file'].listeners.change();};
   await upload(receipt.receipt);assert.equal(ui['outbox-pending'].textContent,2);
   await upload({...receipt,workspace_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'});assert.equal(ui['outbox-pending'].textContent,2);
   await upload(receipt);assert.equal(ui['outbox-pending'].textContent,0);assert.equal(ui['outbox-confirmed'].textContent,14);assert.equal(ui['outbox-batch'].textContent,0);

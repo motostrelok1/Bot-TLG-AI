@@ -15,6 +15,11 @@ function refreshTransfer(){
   $('outbox-confirmed').textContent=snapshot?.confirmed.length??'—';
   $('outbox-batch').textContent=snapshot?.active?.keys.length??0;
   $('workspace').textContent='Тестовая БД: '+(snapshot?.workspace_id??'не привязана');
+  $('send-posts').textContent=t?.metrics.postAttempts??0;
+  $('send-retries').textContent=t?.metrics.retryAttempts??0;
+  $('send-verified-batches').textContent=t?.metrics.verifiedBatches??0;
+  $('send-verified-events').textContent=t?.metrics.verifiedEvents??0;
+  $('transfer-log').textContent=t?.journal.map(e=>JSON.stringify(e)).join('\n')||'—';
   $('send-attempt').textContent=(t?.attempt??0)+' / 5';
   $('send-next').textContent=t?.nextAt?new Date(t.nextAt).toLocaleTimeString('ru-RU'):'—';
   const verified=[t?.lastVerified,manualVerified].filter(Boolean).sort().at(-1);
@@ -44,7 +49,7 @@ function onTransport(t){
   controls();
 }
 function transferError(e){
-  if(['storage_conflict','storage_unconfirmed','storage_limit'].includes(e?.message)){
+  if(FixtureAutoTransfer.STORAGE_ERRORS.has(e?.message)){
     storageBroken=true;transport?.disconnect();transferStatus('Хранилище не подтверждено. Обнови страницу и повтори проверку квитанции.','error');
   }else transferStatus('Операция не подтверждена: '+(e?.message==='receipt_digest_mismatch'?'содержимое пакета не совпадает':'файл или состояние не подходят')+'. Очередь не очищена.','error');
 }
@@ -197,7 +202,7 @@ $('clear').addEventListener('click',()=>{
   if(!owned||departed||hidden()||busy||transferBusy||transport?.snapshot().armed||transport?.snapshot().inFlight||!window.confirm('Удалить все локальные тестовые сообщения, настройки, привязку к БД и очередь, включая неподтверждённые пакеты? База MVP не очищается. Для независимого теста нужен новый каталог БД.'))return;
   transport?.disconnect();
   try{FixtureMonitor.clearStore(window.localStorage,{auto:true});manualVerified=null;runner=null;logs=[];$('log').textContent='—';$('events').textContent='[]';$('cycles').textContent='0 / 0';for(const k of ['steps','clicks','new_count','already_saved','edited_count','missing_count','elapsed_ms','step_avg_ms','step_max_ms'])$(k).textContent='0';scenario.value='normal';round=0;showView('fixture-1');init();}
-  catch{status('Не удалось очистить локальные данные.','error');}
+  catch{storageBroken=true;status('Не удалось подтвердить очистку. Обнови страницу.','error');controls();}
 });
 // Explicit user-controlled transport and offline fallback.
 $('connect').addEventListener('click',async()=>{
@@ -237,7 +242,7 @@ $('receipt-file').addEventListener('change',async()=>{
   transferBusy=true;controls();
   try{
     if(file.size>500000)throw Error('invalid_receipt');
-    const receipt=JSON.parse(await file.text());
+    const receipt=FixtureAutoTransfer.decodeReply(await file.arrayBuffer());
     const result=await FixtureAutoTransfer.applyEnvelope(store,receipt,{accept:()=>owned&&!departed&&!hidden()&&!storageBroken&&transferBusy});
     if(result.ok){manualVerified=new Date().toISOString();transferStatus('MVP подтвердил '+result.total+' событий. Пакет закрыт.','ok');}
     else transferStatus('Частичная квитанция: '+result.verified+' из '+result.total+'. Весь пакет остаётся в очереди. Повтори импорт.','error');

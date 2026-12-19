@@ -87,7 +87,15 @@
 <div class="metric">Следующая проверка<strong class="small-value" id="send-next">—</strong></div>
 <div class="metric">Последнее подтверждение<strong class="small-value" id="send-last">—</strong></div>
 </div>
+<p class="muted">Автоматическая передача за текущую сессию (сброс при обновлении):</p>
+<div class="metrics">
+<div class="metric">POST-запросы<strong id="send-posts">0</strong></div>
+<div class="metric">Повторные POST<strong id="send-retries">0</strong></div>
+<div class="metric">Пакетов подтверждено<strong id="send-verified-batches">0</strong></div>
+<div class="metric">Событий подтверждено<strong id="send-verified-events">0</strong></div>
+</div>
 <p class="status" id="transfer-status" role="status" aria-live="polite">Не подключено.</p>
+<details><summary>Журнал передачи (последние 100 событий)</summary><pre id="transfer-log">—</pre></details>
 <div class="manual"><h2>Резервный ручной обмен</h2><div class="actions">
 <button id="export-batch" disabled>Скачать пакет JSON</button>
 <label class="secondary">Загрузить квитанцию MVP <input id="receipt-file" type="file" accept=".json,application/json" disabled></label>
