@@ -4,7 +4,7 @@
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   else if (typeof window !== 'undefined' && window.location.protocol === 'file:' &&
-           window.location.pathname.endsWith('/fixtures/cycle.html')) window.FixtureCycle = api;
+           /\/fixtures\/(cycle|monitor)\.html$/.test(window.location.pathname)) window.FixtureCycle = api;
 })(function () {
   'use strict';
   const IDS = Object.freeze(['fixture-1', 'fixture-2', 'fixture-3']);
@@ -21,7 +21,8 @@
     });
   }
 
-  function create(nav, {sleep = wait, onEvent = () => {}} = {}) {
+  function create(nav, {sleep = wait, onEvent = () => {}, minChannels=2} = {}) {
+    if (![1,2].includes(minChannels)) throw new Error('invalid_minimum');
     if (typeof nav?.setAllowed !== 'function' || typeof nav?.moveAsync !== 'function') throw new Error('invalid_fixture_adapter');
     let state = 'idle', phase = 'idle', requestedPause = false, wakePause = null, pauseEpoch = 0;
     let aborter = null, task = Promise.resolve(), steps = 0, cycles = 0, targetId = null, config = null;
@@ -109,7 +110,7 @@
       start(options) {
         if (state!=='idle') return result(false,'reset_required');
         const o=options??{};
-        if (!Array.isArray(o.ids) || o.ids.length<2 || o.ids.length>3 ||
+        if (!Array.isArray(o.ids) || o.ids.length<minChannels || o.ids.length>3 ||
           o.ids.some(id=>!IDS.includes(id)) || new Set(o.ids).size!==o.ids.length ||
           !isInt(o.maxCycles,1,20) || !isInt(o.intervalMs,100,60000) ||
           !isInt(o.cycleDelayMs,100,60000) || !isInt(o.timeoutMs,100,30000)) return result(false,'invalid_config');
