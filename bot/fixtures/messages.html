@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Чтение тестовых сообщений — Bot-TLG-AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#18283b;background:#f4f6fa}main{max-width:1200px;margin:auto;padding:28px 22px}h1{font-size:28px;margin:0 0 6px}h2{font-size:18px;margin:0 0 12px}p{margin:0 0 12px}.muted{color:#526275;font-size:14px}.layout{display:grid;grid-template-columns:minmax(240px,1fr) minmax(300px,1.5fr);gap:16px;margin-top:22px}.card{min-width:0;border:1px solid #dbe3ed;background:white;border-radius:12px;padding:18px}fieldset{border:0;padding:0;margin:0 0 14px}legend{font-weight:650;margin-bottom:7px}label{display:block;margin:8px 0}select,button{font:inherit}select{display:block;width:100%;padding:8px;border:1px solid #b7c5d6;background:white;border-radius:7px;margin-top:5px}button{border:1px solid #214e8e;border-radius:7px;background:#214e8e;color:white;padding:9px 12px;cursor:pointer;font-weight:600}.secondary{background:white;color:#214e8e}button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}#status{border-radius:8px;background:#eff3f8;padding:12px}#status[data-tone="ok"]{background:#e5f5ec;color:#125b36}#status[data-tone="error"]{background:#fce9e8;color:#9b2721}.message{padding:10px;border:1px solid #dbe3ed;border-radius:8px;margin:8px 0;overflow-wrap:anywhere}.meta{color:#526275;font-size:12px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px;margin:12px 0}.metric{background:#f4f6fa;padding:10px;border-radius:7px;font-size:12px;color:#526275}.metric strong{display:block;color:#18283b;font-size:24px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6fa;padding:12px;border-radius:7px;max-height:300px;overflow:auto;font:12px/1.5 ui-monospace,monospace}[hidden]{display:none!important}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #86b2f1;outline-offset:2px}@media(max-width:700px){.layout{grid-template-columns:1fr}main{padding:18px 12px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Чтение и проверка новых сообщений</h1>
+<p class="muted">Этап 4. Вымышленные сообщения; сохранение имитируется в памяти вкладки. Без Telegram и сетевых запросов.</p>
+<div class="layout">
+<section class="card">
+<h2>Настройки</h2>
+<fieldset id="allow"><legend>Разрешённые каналы</legend>
+<label><input type="checkbox" value="fixture-webk-1"> Канал А</label>
+<label><input type="checkbox" value="fixture-webk-2"> Канал Б</label>
+<label><input type="checkbox" value="fixture-webk-3"> Канал В</label>
+</fieldset>
+<label>Открытый канал<select id="source"><option value="fixture-webk-1">Канал А</option><option value="fixture-webk-2">Канал Б</option><option value="fixture-webk-3">Канал В</option></select></label>
+<label>Сценарий<select id="scenario">
+<option value="initial">Начальные сообщения</option>
+<option value="updated">Новое сообщение и правка</option>
+<option value="partial">Часть истории не загружена</option>
+<option value="invalid">Неверное время сообщения</option>
+<option value="conflict">Две разные публикации с одним ID</option>
+<option value="wrong">Не совпадает ID открытого канала</option>
+<option value="loading">Сообщения загружаются</option>
+</select></label>
+<div class="actions"><button id="scan">Прочитать сообщения</button><button class="secondary" id="reset">Сбросить</button></div>
+<p id="status" role="status" aria-live="polite">Выбери разрешённый канал, затем нажми «Прочитать сообщения».</p>
+<h2>Подтверждение приёма</h2>
+<p class="muted">Подтверждение имитирует успешное сохранение. Без него новое сообщение при следующей проверке снова будет новым.</p>
+<div class="actions"><button id="ack" disabled>Подтвердить сохранение</button><button id="reject" class="secondary" disabled>Не сохранять</button></div>
+<div class="metric">Всего сохранённых уникальных сообщений<strong id="saved">0</strong></div>
+</section>
+<section class="card" id="fixture" data-fixture-root="bot-messages-v1">
+<h2 data-fixture-header id="header"></h2>
+<div data-fixture-panel id="panel"></div>
+</section>
+<section class="card" style="grid-column:1/-1">
+<h2>Результат чтения</h2>
+<div class="metrics" id="metrics"></div>
+<p class="muted">Новые нормализованные события (JSON). Редактирования отмечаются отдельно, не отправляются как новые сообщения.</p>
+<pre id="events">[]</pre>
+<p class="muted">Журнал проверки (без текста сообщений)</p>
+<pre id="log"></pre>
+</section>
+</div>
+</main>
+<script src="../src/fixture-events.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), fields=Array.from($('allow').querySelectorAll('input'));
+const source=$('source'),scenario=$('scenario'), panel=$('panel'), header=$('header');
+const names={'fixture-webk-1':'Канал А','fixture-webk-2':'Канал Б','fixture-webk-3':'Канал В'};
+const labels={new_count:'Новые',already_saved:'Уже сохранены',duplicate_rows:'Дубли в выборке',edited_count:'Изменены',missing_count:'Не видны',skipped_service:'Служебные',skipped_media:'Без текста'};
+let engine=null,batch=null,logs=[];
+const sample=(id,text,time='2026-12-18T15:00:00+03:00',kind='text')=>({id,text,time,kind});
+function samples() {
+  const first=sample('001','Ищу мастера по ремонту стиральной машины в Москве.');
+  const second=sample('002','Холодильник не охлаждает. Нужна диагностика.','2026-12-18T12:05:00Z');
+  const third=sample('005','Нужен ремонт посудомоечной машины.','2026-12-18T12:15:00Z');
+  const base=[first,second,{...first},sample('003','Дата публикации',null,'service'),sample('004','Фотография без подписи',null,'media')];
+  if(scenario.value==='updated') return [first,{...second,text:'Холодильник не охлаждает. Нужна диагностика сегодня.'},third,...base.slice(3)];
+  if(scenario.value==='partial') return [third];
+  if(scenario.value==='invalid') return [first,{...second,time:'2026-02-30T12:05:00Z'}];
+  if(scenario.value==='conflict') return [first,{...first,text:'Противоречащий дубликат'}];
+  if(scenario.value==='loading') return [];
+  return base;
+}
+function render() {
+  const wrong=scenario.value==='wrong';
+  header.textContent=names[source.value]+' · тестовые публикации';
+  header.setAttribute('data-fixture-source',source.value);
+  panel.setAttribute('data-fixture-source',wrong?(source.value==='fixture-webk-2'?'fixture-webk-1':'fixture-webk-2'):source.value);
+  panel.setAttribute('data-fixture-ready',String(scenario.value!=='loading'));
+  panel.replaceChildren();
+  if(scenario.value==='loading') {panel.textContent='Загрузка…';return;}
+  for(const item of samples()) {
+    const el=document.createElement('div');el.className='message';
+    el.setAttribute('data-fixture-message','');el.setAttribute('data-fixture-kind',item.kind);
+    el.setAttribute('data-fixture-mid',item.id);if(item.time)el.setAttribute('data-fixture-time',item.time);
+    const meta=document.createElement('div');meta.className='meta';meta.textContent='ID '+item.id+' · '+(item.time||item.kind);
+    const body=document.createElement('div');body.textContent=item.text;if(item.kind==='text')body.setAttribute('data-fixture-text','');
+    el.append(meta,body);panel.append(el);
+  }
+}
+function status(text,tone=''){$('status').textContent=text;$('status').dataset.tone=tone;}
+function log(data){logs.push(JSON.stringify(data));if(logs.length>100)logs.shift();$('log').textContent=logs.join('\n');}
+function metrics(stats={}) {
+  $('metrics').replaceChildren();
+  for(const [k,label] of Object.entries(labels)) {
+    const card=document.createElement('div'),value=document.createElement('strong');card.className='metric';
+    card.textContent=label;value.textContent=stats[k]??0;card.append(value);$('metrics').append(card);
+  }
+  $('saved').textContent=engine?.state().saved_count??0;
+}
+function controls() {
+  fields.forEach(f=>f.disabled=Boolean(engine));
+  $('scan').disabled=source.disabled=scenario.disabled=Boolean(batch);
+  $('ack').disabled=$('reject').disabled=!batch;
+}
+const errorMessages={not_allowed:'Канал не разрешён.',invalid_message:'Ошибка: неверный ID, текст или время сообщения.',conflicting_duplicate:'Ошибка: конфликт сообщений с одинаковым ID.',wrong_source:'Ошибка: ID области не совпадает с открытым каналом.',not_ready:'Ошибка: область ещё не загружена.',ambiguous_structure:'Ошибка: неоднозначная структура.',ambiguous_body:'Ошибка: неоднозначное тело.'};
+function failure(r) {
+  log({code:r.code,row:r.row??null});status(errorMessages[r.code]||'Ошибка: '+r.code,'error');metrics();$('events').textContent='[]';controls();
+}
+$('scan').addEventListener('click',()=>{
+  if(batch)return;
+  if(!engine) {
+    const allowed=fields.filter(f=>f.checked).map(f=>f.value);
+    if(!allowed.length){status('Отметь хотя бы один разрешённый канал.','error');return;}
+    if(!allowed.includes(source.value)){failure({code:'not_allowed'});return;}
+    engine=FixtureEvents.create(allowed);
+  }
+  if(!fields.some(f=>f.checked&&f.value===source.value)){failure({code:'not_allowed'});return;}
+  const input=FixtureEvents.readFixture($('fixture'),source.value);
+  if(!input.ok){failure(input);return;}
+  const r=engine.scan(source.value,input.rows);
+  if(!r.ok){failure(r);return;}
+  batch=r.batch;metrics(batch.stats);$('events').textContent=JSON.stringify(batch.events,null,2);
+  log({code:r.code,batch_id:batch.id,source_id:batch.source_id,...batch.stats,edits:batch.edits});
+  status('Чтение завершено. Подтверди сохранение или отклони результат.','ok');controls();
+});
+function finish(accept) {
+  if(!batch)return;
+  const r=accept?engine.acknowledge(batch.id):engine.discard(batch.id);
+  if(!r.ok){failure(r);return;}
+  log({code:r.code,batch_id:batch.id,saved_count:r.saved_count});
+  const stats=batch.stats;batch=null;metrics(stats);controls();
+  status(accept?'Сохранение подтверждено. Можно читать снова.':'Результат отклонён. Новые события не помечены сохранёнными.',accept?'ok':'');
+}
+$('ack').addEventListener('click',()=>finish(true));$('reject').addEventListener('click',()=>finish(false));
+$('reset').addEventListener('click',()=>{
+  engine=null;batch=null;logs=[];fields.forEach(f=>f.checked=false);source.value='fixture-webk-1';scenario.value='initial';
+  $('events').textContent='[]';$('log').textContent='';status('Выбери разрешённый канал, затем нажми «Прочитать сообщения».');
+  metrics();controls();render();
+});
+source.addEventListener('change',render);scenario.addEventListener('change',render);
+render();metrics();controls();
+</script>
+</body>
+</html>
